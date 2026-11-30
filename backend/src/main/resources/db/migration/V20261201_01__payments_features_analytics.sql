@@ -3,9 +3,8 @@
 --
 -- Safe for existing databases: only adds tables, nullable columns, indexes and widened CHECK constraints.
 -- No existing row is updated or deleted. Idempotent: can be re-run.
--- Apply once with:  psql -h localhost -U postgres -d parkassist -f V20261201_01__payments_features_analytics.sql
+-- Applied automatically at startup by SchemaMigrationRunner (inside one transaction).
 
-BEGIN;
 
 -- 1. Payments: bank transfer method, verification workflow, operator attribution --------------------------
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS transaction_reference VARCHAR(64);
@@ -100,4 +99,3 @@ CREATE TABLE IF NOT EXISTS feature_locations (
 );
 CREATE INDEX IF NOT EXISTS idx_feature_location_feature ON feature_locations (feature_id);
 
-COMMIT;

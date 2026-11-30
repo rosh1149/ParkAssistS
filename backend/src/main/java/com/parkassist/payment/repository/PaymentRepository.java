@@ -48,4 +48,13 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
                                                            @org.springframework.data.repository.query.Param("to") java.time.Instant to);
 
     boolean existsBySessionFacilityIdAndTransactionReferenceIgnoreCaseAndPaymentStatusNot(UUID facilityId, String reference, PaymentStatus status);
+
+    @org.springframework.data.jpa.repository.Query("""
+            select payment from Payment payment
+            join fetch payment.session session join fetch session.vehicle join fetch session.facility
+            where session.facility.id in :facilityIds and payment.paymentTime >= :from and payment.paymentTime < :to
+            """)
+    List<Payment> findAllInFacilitiesBetween(@org.springframework.data.repository.query.Param("facilityIds") java.util.Collection<UUID> facilityIds,
+                                             @org.springframework.data.repository.query.Param("from") java.time.Instant from,
+                                             @org.springframework.data.repository.query.Param("to") java.time.Instant to);
 }

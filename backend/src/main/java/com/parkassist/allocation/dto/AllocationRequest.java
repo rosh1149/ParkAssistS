@@ -13,6 +13,11 @@ public record AllocationRequest(
         UUID requestedFeatureId,
         Integer expectedDurationMinutes
 ) {
+    /** JSON binding always uses this canonical constructor. */
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public AllocationRequest {
+    }
+
     public AllocationRequest(VehicleCategory vehicleCategory, boolean electric, RequirementPreference preference, UUID requestedFeatureId) {
         this(vehicleCategory, electric, preference, requestedFeatureId, null);
     }

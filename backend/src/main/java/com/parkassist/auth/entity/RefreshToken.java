@@ -33,8 +33,9 @@ public class RefreshToken {
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "facility_id", nullable = false)
+    /** Facility the session is working in; null for platform administrators. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "facility_id")
     private Facility facility;
 
     @Column(name = "token_hash", nullable = false, length = 128)

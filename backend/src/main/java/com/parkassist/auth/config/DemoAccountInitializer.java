@@ -38,6 +38,13 @@ public class DemoAccountInitializer implements ApplicationRunner {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
 
+    private com.parkassist.platform.repository.FacilityAdminAssignmentRepository assignmentRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAssignmentRepository(com.parkassist.platform.repository.FacilityAdminAssignmentRepository assignmentRepository) {
+        this.assignmentRepository = assignmentRepository;
+    }
+
     public DemoAccountInitializer(FacilityRepository facilityRepository, UserRepository userRepository,
                                   PasswordEncoder passwordEncoder) {
         this.facilityRepository = facilityRepository;
@@ -56,7 +63,12 @@ public class DemoAccountInitializer implements ApplicationRunner {
 
         Facility facility;
         if (existingUsers.isEmpty()) {
-            facility = facilityRepository.save(new Facility(DEMO_FACILITY_NAME, FacilityType.OTHER, null, 120));
+            Facility demoFacility = new Facility(DEMO_FACILITY_NAME, FacilityType.OTHER, null, 120);
+            demoFacility.setRegistrationSource(com.parkassist.facility.entity.RegistrationSource.INITIAL_SETUP);
+            if (assignmentRepository != null) {
+                demoFacility.setCode("FAC-" + String.format("%05d", facilityRepository.nextFacilityCodeNumber()));
+            }
+            facility = facilityRepository.save(demoFacility);
         } else {
             User existingUser = existingUsers.values().iterator().next();
             facility = existingUser.getFacility();
@@ -69,8 +81,11 @@ public class DemoAccountInitializer implements ApplicationRunner {
         int createdCount = 0;
         for (DemoAccount account : DEMO_ACCOUNTS) {
             if (existingUsers.containsKey(account.username())) continue;
-            userRepository.save(new User(facility, account.username(), passwordEncoder.encode(account.password()),
+            User created = userRepository.save(new User(facility, account.username(), passwordEncoder.encode(account.password()),
                     account.role(), account.name(), account.shiftZone()));
+            if (account.role() == UserRole.ADMIN && assignmentRepository != null && created != null) {
+                assignmentRepository.save(new com.parkassist.platform.entity.FacilityAdminAssignment(created, facility, null));
+            }
             createdCount++;
         }
 

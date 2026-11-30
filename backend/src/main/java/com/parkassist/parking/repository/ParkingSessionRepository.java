@@ -64,4 +64,20 @@ public interface ParkingSessionRepository extends JpaRepository<ParkingSession, 
             """)
     List<ParkingSession> findAllByFacilityIdAndStatusFetched(@Param("facilityId") UUID facilityId,
                                                             @Param("status") ParkingSessionStatus status);
+
+    @Query("""
+            select session from ParkingSession session
+            join fetch session.vehicle join fetch session.area left join fetch session.slot join fetch session.ticket
+            where session.facility.id = :facilityId order by session.entryTime desc limit 20
+            """)
+    List<ParkingSession> findRecentByFacilityId(@Param("facilityId") UUID facilityId);
+
+    @Query("""
+            select session from ParkingSession session
+            join fetch session.vehicle join fetch session.area join fetch session.facility
+            where session.entryTime < :to and (session.exitTime is null or session.exitTime >= :from)
+              and session.facility.id in :facilityIds
+            """)
+    List<ParkingSession> findOverlappingInFacilities(@Param("facilityIds") java.util.Collection<UUID> facilityIds,
+                                                     @Param("from") java.time.Instant from, @Param("to") java.time.Instant to);
 }

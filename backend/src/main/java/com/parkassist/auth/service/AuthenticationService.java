@@ -1,6 +1,5 @@
 package com.parkassist.auth.service;
 
-import com.parkassist.auth.dto.AuthenticatedUserResponse;
 import com.parkassist.auth.dto.CaptchaChallenge;
 import com.parkassist.auth.dto.LoginRequest;
 import com.parkassist.auth.dto.LoginResponse;
@@ -8,65 +7,100 @@ import com.parkassist.auth.entity.User;
 import com.parkassist.auth.entity.UserRole;
 import com.parkassist.auth.repository.UserRepository;
 import com.parkassist.common.exception.CaptchaRequiredException;
+import com.parkassist.common.exception.ForbiddenException;
 import com.parkassist.common.exception.InvalidCredentialsException;
 import com.parkassist.common.exception.RateLimitExceededException;
-import org.springframework.beans.factory.annotation.Value;
+import com.parkassist.facility.entity.Facility;
+import com.parkassist.platform.entity.AuditOutcome;
+import com.parkassist.platform.entity.PlatformAuditAction;
+import com.parkassist.platform.service.PlatformAuditService;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 
+/**
+ * Credential checks for the two sign-in experiences. Facility accounts sign in at /auth/login and receive a
+ * facility-scoped session. Platform administrators sign in only at /auth/super-admin/login. Each endpoint refuses
+ * the other kind of account, but only after the password has been verified, so the check reveals nothing to
+ * someone who does not know it.
+ */
 @Service
 public class AuthenticationService {
-
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
-    private final JwtEncoder jwtEncoder;
-    private final Duration tokenLifetime;
     private final LoginRateLimiterService rateLimiterService;
     private final RefreshTokenService refreshTokenService;
     private final MfaService mfaService;
+    private final FacilityAccessService facilityAccessService;
+    private final PlatformAuditService platformAuditService;
 
     public AuthenticationService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
-            JwtEncoder jwtEncoder,
             LoginRateLimiterService rateLimiterService,
             RefreshTokenService refreshTokenService,
             MfaService mfaService,
-            @Value("${app.jwt.expiration:PT15M}") Duration tokenLifetime
+            FacilityAccessService facilityAccessService,
+            PlatformAuditService platformAuditService
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
-        this.jwtEncoder = jwtEncoder;
         this.rateLimiterService = rateLimiterService;
         this.refreshTokenService = refreshTokenService;
         this.mfaService = mfaService;
-        this.tokenLifetime = tokenLifetime;
+        this.facilityAccessService = facilityAccessService;
+        this.platformAuditService = platformAuditService;
+    }
+
+    /** Facility administrators and staff. */
+    @Transactional
+    public LoginResponse login(LoginRequest request) {
+        User user = authenticate(request, false);
+        if (user.getRole() == UserRole.SUPER_ADMIN) {
+            throw new ForbiddenException("USE_PLATFORM_LOGIN", "Platform administrators sign in at /super-admin/login.");
+        }
+        Facility facility = facilityAccessService.loginFacility(user);
+        if (user.getRole() == UserRole.ADMIN && user.isMfaEnabled()) {
+            return LoginResponse.mfaRequired(mfaService.createMfaSession(user));
+        }
+        return issueTokens(user, facility);
+    }
+
+    /** Platform administrators only. */
+    @Transactional
+    public LoginResponse superAdminLogin(LoginRequest request) {
+        User user = authenticate(request, true);
+        if (user.getRole() != UserRole.SUPER_ADMIN) {
+            platformAuditService.recordIndependently(PlatformAuditService.Actor.of(user), PlatformAuditAction.LOGIN_FAILED,
+                    "USER", user.getId(), null, AuditOutcome.DENIED, Map.of("reason", "not a platform administrator"));
+            throw new InvalidCredentialsException();
+        }
+        if (user.isMfaEnabled()) {
+            return LoginResponse.mfaRequired(mfaService.createMfaSession(user));
+        }
+        return issueTokens(user, null);
     }
 
     @Transactional
-    public LoginResponse login(LoginRequest request) {
-        String username = request.username().trim();
+    public LoginResponse completeMfaLogin(User user) {
+        if (!user.isActive()) throw new InvalidCredentialsException();
+        Facility facility = user.getRole() == UserRole.SUPER_ADMIN ? null : facilityAccessService.loginFacility(user);
+        return issueTokens(user, facility);
+    }
 
-        // 1. Check rate limit lockout
+    private User authenticate(LoginRequest request, boolean platform) {
+        String username = request.username().trim();
         if (rateLimiterService.isLockedOut(username)) {
             long remainingMins = rateLimiterService.getRemainingLockoutMinutes(username);
+            if (platform) auditFailure(username, "locked out");
             throw new RateLimitExceededException(
                     "Account is temporarily locked due to repeated failed login attempts. Please try again after " + remainingMins + " minute(s) or reset your password."
             );
         }
-
-        // 2. Check if CAPTCHA is required before validating credentials
         if (rateLimiterService.isCaptchaRequired(username)) {
             if (request.captchaId() == null || request.captchaAnswer() == null ||
                     !rateLimiterService.validateCaptcha(request.captchaId(), request.captchaAnswer())) {
@@ -78,68 +112,36 @@ public class AuthenticationService {
                 );
             }
         }
-
-        // 3. Authenticate user
         Optional<User> userOpt = userRepository.findByUsername(username)
                 .filter(User::isActive)
                 .filter(candidate -> passwordEncoder.matches(request.password(), candidate.getPasswordHash()));
-
         if (userOpt.isEmpty()) {
             rateLimiterService.recordFailedAttempt(username);
-            boolean captchaNow = rateLimiterService.isCaptchaRequired(username);
-            CaptchaChallenge challenge = captchaNow ? rateLimiterService.generateCaptcha(username) : null;
-            if (captchaNow) {
+            if (platform) auditFailure(username, "invalid credentials");
+            if (rateLimiterService.isCaptchaRequired(username)) {
                 throw new CaptchaRequiredException(
                         "Invalid username or password. Please solve the security verification challenge.",
-                        challenge
+                        rateLimiterService.generateCaptcha(username)
                 );
             }
             throw new InvalidCredentialsException();
         }
-
-        User user = userOpt.get();
         rateLimiterService.resetAttempts(username);
-
-        // 4. Multi-Factor Authentication check for Admins
-        if (user.getRole() == UserRole.ADMIN && user.isMfaEnabled()) {
-            String mfaToken = mfaService.createMfaSession(user);
-            return LoginResponse.mfaRequired(mfaToken);
-        }
-
-        return issueTokens(user);
+        return userOpt.get();
     }
 
-    @Transactional
-    public LoginResponse completeMfaLogin(User user) {
-        return issueTokens(user);
+    private void auditFailure(String username, String reason) {
+        platformAuditService.recordIndependently(PlatformAuditService.Actor.anonymous(username.length() > 100 ? username.substring(0, 100) : username),
+                PlatformAuditAction.LOGIN_FAILED, "USER", null, null, AuditOutcome.FAILURE, Map.of("reason", reason));
     }
 
-    private LoginResponse issueTokens(User user) {
-        Instant now = Instant.now();
-        user.setLastLoginAt(now);
+    private LoginResponse issueTokens(User user, Facility facility) {
+        user.setLastLoginAt(Instant.now());
         userRepository.saveAndFlush(user);
-
-        String jti = UUID.randomUUID().toString();
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .id(jti)
-                .issuer("parkassist")
-                .issuedAt(now)
-                .expiresAt(now.plus(tokenLifetime))
-                .subject(user.getUsername())
-                .claim("userId", user.getId().toString())
-                .claim("facilityId", user.getFacility().getId().toString())
-                .claim("role", user.getRole().name())
-                .build();
-
-        String accessToken = jwtEncoder.encode(JwtEncoderParameters.from(
-                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-
-        String refreshToken = refreshTokenService.createRefreshToken(user);
-
-        return new LoginResponse(
-                accessToken,
-                refreshToken,
-                new AuthenticatedUserResponse(user.getId(), user.getRole(), user.getFacility().getId())
-        );
+        if (user.getRole() == UserRole.SUPER_ADMIN) {
+            platformAuditService.record(PlatformAuditService.Actor.of(user), PlatformAuditAction.LOGIN_SUCCEEDED,
+                    "USER", user.getId(), null, AuditOutcome.SUCCESS, null);
+        }
+        return refreshTokenService.issue(user, facility);
     }
 }

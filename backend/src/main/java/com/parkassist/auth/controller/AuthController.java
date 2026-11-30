@@ -1,8 +1,6 @@
 package com.parkassist.auth.controller;
 
 import com.parkassist.auth.dto.AuthenticatedUserResponse;
-import com.parkassist.auth.dto.CreateInvitationRequest;
-import com.parkassist.auth.dto.InvitationResponse;
 import com.parkassist.auth.dto.LoginRequest;
 import com.parkassist.auth.dto.LoginResponse;
 import com.parkassist.auth.dto.MfaSetupResponse;
@@ -17,7 +15,6 @@ import com.parkassist.auth.dto.RegisterFacilityAdminResponse;
 import com.parkassist.auth.entity.User;
 import com.parkassist.auth.repository.UserRepository;
 import com.parkassist.auth.service.AuthenticationService;
-import com.parkassist.auth.service.InvitationService;
 import com.parkassist.auth.service.MfaService;
 import com.parkassist.auth.service.OnboardingService;
 import com.parkassist.auth.service.PasswordResetService;
@@ -53,7 +50,7 @@ public class AuthController {
     private final RefreshTokenService refreshTokenService;
     private final PasswordResetService passwordResetService;
     private final MfaService mfaService;
-    private final InvitationService invitationService;
+    private final com.parkassist.auth.service.AccountService accountService;
     private final UserRepository userRepository;
     private final boolean passwordResetTokenExposureEnabled;
     private final Environment environment;
@@ -65,7 +62,7 @@ public class AuthController {
             RefreshTokenService refreshTokenService,
             PasswordResetService passwordResetService,
             MfaService mfaService,
-            InvitationService invitationService,
+            com.parkassist.auth.service.AccountService accountService,
             UserRepository userRepository,
             @Value("${app.password-reset.expose-token:false}") boolean passwordResetTokenExposureEnabled,
             Environment environment
@@ -76,7 +73,7 @@ public class AuthController {
         this.refreshTokenService = refreshTokenService;
         this.passwordResetService = passwordResetService;
         this.mfaService = mfaService;
-        this.invitationService = invitationService;
+        this.accountService = accountService;
         this.userRepository = userRepository;
         this.passwordResetTokenExposureEnabled = passwordResetTokenExposureEnabled;
         this.environment = environment;
@@ -101,6 +98,35 @@ public class AuthController {
         return authenticationService.login(request);
     }
 
+    /** Separate sign-in for platform administrators. Facility accounts are refused here. */
+    @PostMapping("/super-admin/login")
+    public LoginResponse superAdminLogin(@Valid @RequestBody LoginRequest request) {
+        return authenticationService.superAdminLogin(request);
+    }
+
+    /** Facilities the signed-in facility user may work in. */
+    @GetMapping("/facilities")
+    @PreAuthorize("hasAnyRole('ADMIN', 'STAFF_ENTRY', 'STAFF_EXIT')")
+    public java.util.List<com.parkassist.auth.dto.MyFacilityResponse> myFacilities(@AuthenticationPrincipal Jwt jwt) {
+        com.parkassist.auth.dto.AuthenticatedUser user = com.parkassist.auth.dto.AuthenticatedUser.from(jwt);
+        return accountService.facilities(user.userId(), user.facilityId());
+    }
+
+    /** Starts a new session in another facility the administrator is assigned to. */
+    @PostMapping("/switch-facility")
+    @PreAuthorize("hasRole('ADMIN')")
+    public LoginResponse switchFacility(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody com.parkassist.auth.dto.SwitchFacilityRequest request) {
+        return accountService.switchFacility(UUID.fromString(jwt.getClaimAsString("userId")), request.facilityId());
+    }
+
+    @PostMapping("/change-password")
+    public MessageResponse changePassword(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody com.parkassist.auth.dto.ChangePasswordRequest request) {
+        accountService.changePassword(UUID.fromString(jwt.getClaimAsString("userId")), request.currentPassword(),
+                request.newPassword(), request.confirmPassword());
+        tokenRevocationService.revokeToken(jwt.getId(), jwt.getExpiresAt());
+        return new MessageResponse("Password changed. Please sign in again with your new password.");
+    }
+
     @PostMapping("/logout")
     public MessageResponse logout(@AuthenticationPrincipal Jwt jwt) {
         if (jwt != null) {
@@ -108,6 +134,7 @@ public class AuthController {
             String userIdStr = jwt.getClaimAsString("userId");
             if (userIdStr != null) {
                 refreshTokenService.revokeAllForUser(UUID.fromString(userIdStr));
+                accountService.recordLogout(UUID.fromString(userIdStr));
             }
         }
         return new MessageResponse("Logged out successfully.");
@@ -148,7 +175,7 @@ public class AuthController {
     }
 
     @PostMapping("/mfa/setup")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     public MfaSetupResponse setupMfa(@AuthenticationPrincipal Jwt jwt) {
         UUID userId = UUID.fromString(jwt.getClaimAsString("userId"));
         User user = userRepository.findById(userId)
@@ -157,7 +184,7 @@ public class AuthController {
     }
 
     @PostMapping("/mfa/toggle")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     public MessageResponse toggleMfa(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody MfaToggleRequest request) {
         UUID userId = UUID.fromString(jwt.getClaimAsString("userId"));
         User user = userRepository.findById(userId)
@@ -166,19 +193,9 @@ public class AuthController {
         return new MessageResponse("Multi-factor authentication " + (request.enable() ? "enabled" : "disabled") + " successfully.");
     }
 
-    @PostMapping("/invitations")
-    @PreAuthorize("hasRole('ADMIN')")
-    @ResponseStatus(HttpStatus.CREATED)
-    public InvitationResponse createInvitation(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody CreateInvitationRequest request) {
-        String adminUsername = jwt.getSubject();
-        return invitationService.createInvitation(request, adminUsername);
-    }
-
     @GetMapping("/me")
     public AuthenticatedUserResponse currentUser(@AuthenticationPrincipal Jwt jwt) {
-        return new AuthenticatedUserResponse(
-                UUID.fromString(jwt.getClaimAsString("userId")),
-                com.parkassist.auth.entity.UserRole.valueOf(jwt.getClaimAsString("role")),
-                UUID.fromString(jwt.getClaimAsString("facilityId")));
+        String facility = jwt.getClaimAsString("facilityId");
+        return accountService.me(UUID.fromString(jwt.getClaimAsString("userId")), facility == null ? null : UUID.fromString(facility));
     }
 }

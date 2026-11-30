@@ -14,6 +14,11 @@ public record LoginRequest(
 
         String captchaAnswer
 ) {
+    /** JSON binding always uses this canonical constructor. */
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public LoginRequest {
+    }
+
     public LoginRequest(String username, String password) {
         this(username, password, null, null);
     }

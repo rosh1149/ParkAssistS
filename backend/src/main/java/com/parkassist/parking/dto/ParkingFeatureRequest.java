@@ -18,6 +18,11 @@ public record ParkingFeatureRequest(
         Map<String, Object> attributes,
         @Valid @Size(max = 50) List<FeatureLocationRequest> locations
 ) {
+    /** JSON binding always uses this canonical constructor. */
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public ParkingFeatureRequest {
+    }
+
     public ParkingFeatureRequest(String featureName) {
         this(featureName, null, null, null, null, null);
     }
