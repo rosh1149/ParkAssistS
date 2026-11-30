@@ -54,6 +54,7 @@ $$\text{System Recommends} \longrightarrow \text{Staff Reviews/Confirms} \longri
 cd backend
 # Set your PostgreSQL password environment variable (or configure application.properties)
 $env:PARKASSIST_DB_PASSWORD="your_postgres_password"
+$env:SPRING_PROFILES_ACTIVE="dev"
 .\mvnw.cmd spring-boot:run
 ```
 The backend starts at `http://localhost:8080`.
@@ -74,11 +75,11 @@ The frontend dev server starts at `http://localhost:5173` with automatic API pro
 
 | Role | Username | Password |
 | :--- | :--- | :--- |
-| **Admin** | `admin_manual_001` | `Admin@12345` |
+| **Admin** | `admin` | `Password@123` |
 | **Entry Staff** | `entry_staff_001` | `Staff@12345` |
 | **Exit Staff** | `exit_staff_001` | `Staff@12345` |
 
-*(Quick test buttons are built into the Login Page for fast operator role switching during demonstrations.)*
+*These demo accounts are created only when the backend runs with the `dev` profile. The quick test buttons are shown only in the Vite development server; do not use these credentials in production.*
 
 ---
 
