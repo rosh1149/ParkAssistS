@@ -30,46 +30,32 @@ const AppContent: React.FC = () => {
     return <LoginPage onNavigateToOnboarding={() => setIsOnboarding(true)} />;
   }
 
-  // Admin view switcher bar (lets Admin inspect Entry and Exit consoles without relogging)
+  // Administrators can look at the operator consoles without signing in again.
   if (user.role === 'ADMIN') {
+    const views: { id: 'ADMIN' | 'ENTRY' | 'EXIT'; label: string }[] = [
+      { id: 'ADMIN', label: 'Admin dashboard' },
+      { id: 'ENTRY', label: 'Entry console' },
+      { id: 'EXIT', label: 'Exit console' },
+    ];
     return (
       <div className="relative">
-        <div className="bg-slate-900 text-white px-4 py-1.5 text-xs font-semibold flex items-center justify-between border-b border-slate-800 no-print">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span>Admin Operational Mode:</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setAdminViewOverride('ADMIN')}
-              className={`px-2.5 py-0.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
-                adminViewOverride === 'ADMIN'
-                  ? 'bg-purple-600 text-white'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
-              }`}
-            >
-              Admin Dashboard
-            </button>
-            <button
-              onClick={() => setAdminViewOverride('ENTRY')}
-              className={`px-2.5 py-0.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
-                adminViewOverride === 'ENTRY'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
-              }`}
-            >
-              Entry Console
-            </button>
-            <button
-              onClick={() => setAdminViewOverride('EXIT')}
-              className={`px-2.5 py-0.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
-                adminViewOverride === 'EXIT'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
-              }`}
-            >
-              Exit Console
-            </button>
+        <div className="flex items-center justify-between gap-3 bg-slate-900 px-4 py-1.5 text-xs text-slate-300 no-print">
+          <span className="hidden sm:inline">Viewing as administrator</span>
+          <div className="flex gap-1" role="tablist" aria-label="Switch view">
+            {views.map((view) => (
+              <button
+                key={view.id}
+                type="button"
+                role="tab"
+                aria-selected={adminViewOverride === view.id}
+                onClick={() => setAdminViewOverride(view.id)}
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  adminViewOverride === view.id ? 'bg-white text-slate-900' : 'hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {view.label}
+              </button>
+            ))}
           </div>
         </div>
 

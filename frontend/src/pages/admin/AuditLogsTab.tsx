@@ -113,7 +113,7 @@ export const AuditLogsTab: React.FC = () => {
                 </tr>
               ) : (
                 filteredLogs.map((log) => {
-                  const isOverride = log.action === 'MANUAL_OVERRIDE';
+                  const isOverride = log.action === 'MANUAL_OVERRIDE' || log.action === 'EXIT_OVERRIDE' || log.action === 'PAYMENT_REJECTED';
                   return (
                     <tr
                       key={log.id}
@@ -145,7 +145,7 @@ export const AuditLogsTab: React.FC = () => {
                           {log.action.replace(/_/g, ' ')}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-slate-700 font-medium max-w-xs truncate">
+                      <td className="px-4 py-3 text-slate-700 font-medium max-w-md break-words">
                         {log.notes || '-'}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-[11px]">

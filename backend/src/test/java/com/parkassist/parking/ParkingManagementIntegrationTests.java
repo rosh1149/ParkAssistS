@@ -346,8 +346,8 @@ public class ParkingManagementIntegrationTests {
 
         assertEquals(2, areaRepository.findById(aId).orElseThrow().getCurrentOccupancy());
 
-        // Attempt v3 assignment -> capacity is full, throws IllegalStateException
-        assertThrows(IllegalStateException.class, () ->
+        // Attempt v3 assignment -> capacity is full, rejected with a conflict
+        assertThrows(com.parkassist.common.exception.ConflictException.class, () ->
                 assignmentService.assign(facilityId, adminUserId,
                         new AssignParkingRequest(v3.id(), aId, null, aId, null, RequirementPreference.ANY, null)));
 
@@ -381,6 +381,9 @@ public class ParkingManagementIntegrationTests {
         String slotId = JsonPath.read(slotRes.getResponse().getContentAsString(), "$.id");
         UUID sId = UUID.fromString(slotId);
         UUID aId = UUID.fromString(areaId);
+        pricingService.create(facilityId, new PricingRuleRequest(aId, VehicleCategory.FOUR_WHEELER, false,
+                com.parkassist.pricing.entity.PricingModel.FLAT, new java.math.BigDecimal("30.00"), null,
+                com.parkassist.pricing.entity.PaymentTiming.PAY_AT_EXIT, java.util.List.of()));
 
         VehicleResponse v = createVehicle("MH12HOLD", VehicleCategory.FOUR_WHEELER, false);
         AssignmentResponse assignment = assignmentService.assign(facilityId, adminUserId,

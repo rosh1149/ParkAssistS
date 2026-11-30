@@ -12,11 +12,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Read-only session lookups. Administrators may look up sessions to authorise override exits;
+ * completing a normal exit remains a STAFF_EXIT operation.
+ */
 @RestController
 @RequestMapping("/tickets")
-@PreAuthorize("hasRole('STAFF_EXIT')")
+@PreAuthorize("hasAnyRole('STAFF_EXIT', 'ADMIN')")
 public class TicketController {
-
     private final ExitService exitService;
 
     public TicketController(ExitService exitService) {
@@ -26,6 +29,12 @@ public class TicketController {
     @GetMapping("/search")
     public ActiveSessionResponse searchByLicensePlate(@AuthenticationPrincipal Jwt jwt, @RequestParam String licensePlate) {
         return exitService.findByLicensePlate(AuthenticatedUser.from(jwt).facilityId(), licensePlate);
+    }
+
+    /** Accepts either a ticket number or a registration number. */
+    @GetMapping("/lookup")
+    public ActiveSessionResponse lookup(@AuthenticationPrincipal Jwt jwt, @RequestParam String query) {
+        return exitService.lookup(AuthenticatedUser.from(jwt).facilityId(), query);
     }
 
     @GetMapping("/{ticketNumber}")

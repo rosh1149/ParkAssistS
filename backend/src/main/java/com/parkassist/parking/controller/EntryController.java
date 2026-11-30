@@ -52,7 +52,7 @@ public class EntryController {
     @ResponseStatus(HttpStatus.CREATED)
     public EntryResponse createSession(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody CreateSessionRequest request) {
         AuthenticatedUser user = AuthenticatedUser.from(jwt);
-        return entryService.createSession(user.facilityId(), user.userId(), request.assignmentId(), request.paymentMethod(), request.expectedDurationMinutes());
+        return entryService.createSession(user.facilityId(), user.userId(), request.assignmentId(), request.paymentMethod(), request.transactionReference());
     }
 
     @PostMapping("/parking/assignments/{assignmentId}/status")
@@ -60,13 +60,11 @@ public class EntryController {
         return entryService.assignment(AuthenticatedUser.from(jwt).facilityId(), assignmentId);
     }
 
-    public record CreateSessionRequest(java.util.UUID assignmentId, PaymentMethod paymentMethod, Integer expectedDurationMinutes) {
-        public CreateSessionRequest(java.util.UUID assignmentId, PaymentMethod paymentMethod) {
-            this(assignmentId, paymentMethod, null);
-        }
-
-        public CreateSessionRequest(java.util.UUID assignmentId) {
-            this(assignmentId, null, null);
-        }
+    /**
+     * Converts a slot hold into a session. The entry time is always taken from the server clock; the request has no
+     * time or duration fields. {@code paymentMethod} pays the pay-at-entry fee immediately when supplied.
+     */
+    public record CreateSessionRequest(@jakarta.validation.constraints.NotNull java.util.UUID assignmentId, PaymentMethod paymentMethod,
+                                       @jakarta.validation.constraints.Size(max = 30) String transactionReference) {
     }
 }

@@ -23,6 +23,7 @@ import java.util.UUID;
 
 @Component
 @Profile("dev")
+@org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 10)
 public class DemoAccountInitializer implements ApplicationRunner {
 
     private static final Logger logger = LoggerFactory.getLogger(DemoAccountInitializer.class);

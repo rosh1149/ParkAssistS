@@ -137,6 +137,10 @@ class ScenarioVerificationIntegrationTests {
                 .content("{\"areaId\":\"%s\",\"slotNumber\":\"A02\",\"supportsEv\":false,\"supportedCategories\":[\"FOUR_WHEELER\"]} ".formatted(areaId)))
                 .andExpect(status().isCreated()).andReturn();
         String slot2Id = JsonPath.read(slot2Res.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(post("/pricing-rules").header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"areaId\":null,\"vehicleCategory\":\"FOUR_WHEELER\",\"supportsEv\":false,\"pricingModel\":\"FLAT\",\"baseRate\":40.00,\"hourlyRate\":null,\"paymentTiming\":\"PAY_AT_EXIT\",\"slabs\":[]}"))
+                .andExpect(status().isCreated());
 
         String entryUser = "entry-over-" + UUID.randomUUID();
         mockMvc.perform(post("/staff").header("Authorization", "Bearer " + adminToken)

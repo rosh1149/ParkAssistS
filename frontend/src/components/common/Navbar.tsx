@@ -1,120 +1,84 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import type { Language } from '../../i18n/translations';
-import {
-  Car,
-  LogOut,
-  Building2,
-  Globe,
-  Shield,
-  LogIn,
-  ArrowRightLeft,
-} from 'lucide-react';
+import { Car, LogOut, Shield, LogIn, ArrowRightLeft } from 'lucide-react';
 
-interface NavbarProps {
-  currentTab?: string;
-  onTabChange?: (tab: string) => void;
-}
+const ROLE_STYLE = {
+  ADMIN: { icon: <Shield className="h-3.5 w-3.5" aria-hidden />, className: 'bg-violet-50 text-violet-800 ring-violet-200' },
+  STAFF_ENTRY: { icon: <LogIn className="h-3.5 w-3.5" aria-hidden />, className: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  STAFF_EXIT: { icon: <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden />, className: 'bg-sky-50 text-sky-800 ring-sky-200' },
+} as const;
 
-export const Navbar: React.FC<NavbarProps> = () => {
+const Clock: React.FC = () => {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="hidden text-right leading-tight lg:block" aria-label="Current time">
+      <p className="text-sm font-semibold tabular-nums text-slate-900">{now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</p>
+      <p className="text-[11px] text-slate-500">{now.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })}</p>
+    </div>
+  );
+};
+
+export const Navbar: React.FC = () => {
   const { user, facility, logout } = useAuth();
   const { language, setLanguage, t } = useLanguage();
-
-  const getRoleBadge = () => {
-    if (!user) return null;
-    switch (user.role) {
-      case 'ADMIN':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-200">
-            <Shield className="w-3.5 h-3.5" />
-            {t('ADMIN')}
-          </span>
-        );
-      case 'STAFF_ENTRY':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-            <LogIn className="w-3.5 h-3.5" />
-            {t('STAFF_ENTRY')}
-          </span>
-        );
-      case 'STAFF_EXIT':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 border border-blue-200">
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            {t('STAFF_EXIT')}
-          </span>
-        );
-    }
-  };
+  const role = user ? ROLE_STYLE[user.role] : null;
 
   return (
-    <header className="bg-white border-b border-slate-200 shadow-sm sticky top-0 z-30">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16">
-          {/* Brand & Facility Info */}
-          <div className="flex items-center space-x-3">
-            <div className="bg-brand-600 text-white p-2 rounded-xl shadow-sm">
-              <Car className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-lg text-slate-900 tracking-tight">
-                  {t('appName')}
+    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur no-print">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white">
+            <Car className="h-5 w-5" aria-hidden />
+          </span>
+          <div className="min-w-0">
+            <p className="text-base font-semibold tracking-tight text-slate-900">{t('appName')}</p>
+            {facility && <p className="truncate text-xs text-slate-500">{facility.name}</p>}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 sm:gap-4">
+          <Clock />
+          <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="Language">
+            {(['en', 'hi', 'mr'] as Language[]).map((lang) => (
+              <button
+                key={lang}
+                type="button"
+                onClick={() => setLanguage(lang)}
+                aria-pressed={language === lang}
+                className={`rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  language === lang ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {lang === 'en' ? 'EN' : lang === 'hi' ? 'हि' : 'म'}
+              </button>
+            ))}
+          </div>
+          {user && role && (
+            <div className="flex items-center gap-3 border-l border-slate-200 pl-3 sm:pl-4">
+              <div className="hidden text-right md:block">
+                <p className="text-sm font-medium text-slate-900">{user.username}</p>
+                <span className={`mt-0.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${role.className}`}>
+                  {role.icon}
+                  {t(user.role)}
                 </span>
-                {facility && (
-                  <span className="text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md border border-slate-200 font-medium flex items-center gap-1">
-                    <Building2 className="w-3 h-3 text-slate-500" />
-                    {facility.name}
-                  </span>
-                )}
               </div>
-              <p className="text-xs text-slate-500 hidden sm:block">
-                {t('tagline')}
-              </p>
+              <button
+                type="button"
+                onClick={logout}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                title={t('logout')}
+              >
+                <LogOut className="h-4 w-4" aria-hidden />
+                <span className="hidden sm:inline">{t('logout')}</span>
+              </button>
             </div>
-          </div>
-
-          {/* Right Actions */}
-          <div className="flex items-center space-x-3 sm:space-x-4">
-            {/* Language Selector */}
-            <div className="flex items-center bg-slate-100 rounded-lg p-1 border border-slate-200">
-              <Globe className="w-4 h-4 text-slate-500 ml-1 mr-1 hidden sm:inline" />
-              {(['en', 'hi', 'mr'] as Language[]).map((lang) => (
-                <button
-                  key={lang}
-                  onClick={() => setLanguage(lang)}
-                  className={`px-2 py-1 text-xs font-medium rounded-md transition-all ${
-                    language === lang
-                      ? 'bg-white text-brand-700 shadow-xs font-bold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title={lang === 'en' ? 'English' : lang === 'hi' ? 'हिन्दी' : 'मराठी'}
-                >
-                  {lang === 'en' ? 'EN' : lang === 'hi' ? 'हिन्दी' : 'मराठी'}
-                </button>
-              ))}
-            </div>
-
-            {/* Role Badge & User Info */}
-            {user && (
-              <div className="flex items-center gap-3 pl-2 border-l border-slate-200">
-                <div className="text-right hidden md:block">
-                  <div className="text-xs font-semibold text-slate-900">{user.username}</div>
-                  <div className="mt-0.5">{getRoleBadge()}</div>
-                </div>
-
-                <button
-                  onClick={logout}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 transition-colors"
-                  title={t('logout')}
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span className="hidden sm:inline">{t('logout')}</span>
-                </button>
-              </div>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </header>

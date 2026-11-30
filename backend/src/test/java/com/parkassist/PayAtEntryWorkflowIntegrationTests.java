@@ -35,6 +35,12 @@ class PayAtEntryWorkflowIntegrationTests {
     @Autowired
     private com.parkassist.parking.repository.ParkingSessionRepository sessionRepository;
 
+    @Autowired
+    private com.parkassist.payment.repository.PaymentRepository paymentRepository;
+
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
     private void setupFacility(String adminUsername, String password) throws Exception {
         String invite = facilityRepository.count() > 0
                 ? invitationService.createInvitation(new com.parkassist.auth.dto.CreateInvitationRequest(null, com.parkassist.auth.entity.UserRole.ADMIN, 72), "system").code()
@@ -305,7 +311,9 @@ class PayAtEntryWorkflowIntegrationTests {
                 .andExpect(status().isCreated());
         String exitToken = login(exitUsername, password);
 
-        // ---------------- CASE 1: OVERTIME (Expected 3 hrs = ₹90, actual 3h 45m = 4 billed hrs = ₹110, diff = ₹20) ----------------
+        // ---------------- CASE 1: minimum period at entry, balance at exit ----------------
+        // Entry collects the minimum chargeable period (1 billed hour = 30 + 20 = ₹50). The vehicle stays
+        // 3h 45m (4 billed hours = 30 + 80 = ₹110), so ₹60 is collected at exit.
         var v1Result = mockMvc.perform(post("/vehicles").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"licensePlate\":\"OVERTIME-1\"}"))
@@ -314,9 +322,9 @@ class PayAtEntryWorkflowIntegrationTests {
 
         var rec1Result = mockMvc.perform(post("/parking/recommend").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"preference\":\"ANY\",\"expectedDurationMinutes\":180}"))
+                        .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"preference\":\"ANY\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.recommendation.estimatedPrice").value(90.0))
+                .andExpect(jsonPath("$.recommendation.estimatedPrice").value(50.0))
                 .andReturn();
         String s1Id = JsonPath.read(rec1Result.getResponse().getContentAsString(), "$.recommendation.slotId");
 
@@ -326,38 +334,37 @@ class PayAtEntryWorkflowIntegrationTests {
                 .andExpect(status().isCreated()).andReturn();
         String a1Id = JsonPath.read(assign1Result.getResponse().getContentAsString(), "$.assignmentId");
 
-        // Create session with 180 min expected duration and inline payment UPI
+        // A client-supplied expected duration is ignored: the entry fee is always the minimum period.
         var session1Result = mockMvc.perform(post("/sessions").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"assignmentId\":\"%s\",\"paymentMethod\":\"UPI\",\"expectedDurationMinutes\":180}".formatted(a1Id)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.entryFee").value(90.0))
-                .andExpect(jsonPath("$.payment.amount").value(90.0))
+                .andExpect(jsonPath("$.entryFee").value(50.0))
+                .andExpect(jsonPath("$.payment.amount").value(50.0))
+                .andExpect(jsonPath("$.licensePlate").value("OVERTIME-1"))
+                .andExpect(jsonPath("$.areaName").value("Hourly Lot"))
                 .andReturn();
         String session1Id = JsonPath.read(session1Result.getResponse().getContentAsString(), "$.sessionId");
         String ticket1 = JsonPath.read(session1Result.getResponse().getContentAsString(), "$.ticket.ticketNumber");
 
-        // Simulate 3 hours 45 minutes elapsed (225 minutes -> 4 billed hours -> 30 + 20*4 = 110)
         var s1Entity = sessionRepository.findById(UUID.fromString(session1Id)).orElseThrow();
         s1Entity.setEntryTime(java.time.Instant.now().minus(java.time.Duration.ofMinutes(225)));
         sessionRepository.saveAndFlush(s1Entity);
 
-        // Exit staff quotes ticket 1: balanceDue should be 20.0
         mockMvc.perform(get("/tickets/{ticketNumber}", ticket1).header("Authorization", "Bearer " + exitToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.paidAmount").value(90.0))
+                .andExpect(jsonPath("$.paidAmount").value(50.0))
                 .andExpect(jsonPath("$.calculatedCharge").value(110.0))
-                .andExpect(jsonPath("$.balanceDue").value(20.0))
+                .andExpect(jsonPath("$.balanceDue").value(60.0))
                 .andExpect(jsonPath("$.refundDue").value(0.0))
-                .andExpect(jsonPath("$.estimatedDurationMinutes").value(180));
+                .andExpect(jsonPath("$.exitAllowed").value(false));
 
-        // Exit without paymentMethod fails because balanceDue > 0
+        // Exit without payment is refused while a balance is due
         mockMvc.perform(post("/sessions/{sessionId}/exit", session1Id).header("Authorization", "Bearer " + exitToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paymentId\":null,\"paymentMethod\":null}"))
                 .andExpect(status().isConflict());
 
-        // Exit with paymentMethod CASH collects diff of 20 and completes
         mockMvc.perform(post("/sessions/{sessionId}/exit", session1Id).header("Authorization", "Bearer " + exitToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paymentId\":null,\"paymentMethod\":\"CASH\"}"))
@@ -367,7 +374,9 @@ class PayAtEntryWorkflowIntegrationTests {
                 .andExpect(jsonPath("$.refundAmount").value(0.0))
                 .andExpect(jsonPath("$.totalActualCharge").value(110.0));
 
-        // ---------------- CASE 2: REFUND (Expected 3 hrs = ₹90, actual 1h 15m = 2 billed hrs = ₹70, refund = ₹20) ----------------
+        // ---------------- CASE 2: legacy prepaid session refunded on early exit ----------------
+        // Sessions created before this change could be prepaid for an estimated stay (here 3 h = ₹90).
+        // Leaving after 1h 15m (2 billed hours = ₹70) still records the ₹20 refund.
         var v2Result = mockMvc.perform(post("/vehicles").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"licensePlate\":\"REFUND-1\"}"))
@@ -376,7 +385,7 @@ class PayAtEntryWorkflowIntegrationTests {
 
         var rec2Result = mockMvc.perform(post("/parking/recommend").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"preference\":\"ANY\",\"expectedDurationMinutes\":180}"))
+                        .content("{\"vehicleCategory\":\"FOUR_WHEELER\",\"electric\":false,\"preference\":\"ANY\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         String s2Id = JsonPath.read(rec2Result.getResponse().getContentAsString(), "$.recommendation.slotId");
@@ -389,20 +398,22 @@ class PayAtEntryWorkflowIntegrationTests {
 
         var session2Result = mockMvc.perform(post("/sessions").header("Authorization", "Bearer " + entryToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"assignmentId\":\"%s\",\"paymentMethod\":\"CARD\",\"expectedDurationMinutes\":180}".formatted(a2Id)))
+                        .content("{\"assignmentId\":\"%s\"}".formatted(a2Id)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.entryFee").value(90.0))
-                .andExpect(jsonPath("$.payment.amount").value(90.0))
                 .andReturn();
         String session2Id = JsonPath.read(session2Result.getResponse().getContentAsString(), "$.sessionId");
         String ticket2 = JsonPath.read(session2Result.getResponse().getContentAsString(), "$.ticket.ticketNumber");
 
-        // Simulate 1 hour 15 minutes elapsed (75 minutes -> 2 billed hours -> 30 + 20*2 = 70)
         var s2Entity = sessionRepository.findById(UUID.fromString(session2Id)).orElseThrow();
         s2Entity.setEntryTime(java.time.Instant.now().minus(java.time.Duration.ofMinutes(75)));
+        s2Entity.setEstimatedDurationMinutes(180);
+        s2Entity.setUpfrontPaidAmount(new java.math.BigDecimal("90.00"));
         sessionRepository.saveAndFlush(s2Entity);
+        paymentRepository.saveAndFlush(new com.parkassist.payment.entity.Payment(s2Entity, new java.math.BigDecimal("90.00"),
+                com.parkassist.payment.entity.PaymentStatus.COMPLETED, com.parkassist.payment.entity.PaymentMethod.CARD));
+        // Legacy payment predates the exit by more than the grace period
+        jdbcTemplate.update("update payments set payment_time = now() - interval '74 minutes' where session_id = ?", UUID.fromString(session2Id));
 
-        // Exit staff quotes ticket 2: balanceDue should be 0.0, refundDue should be 20.0
         mockMvc.perform(get("/tickets/{ticketNumber}", ticket2).header("Authorization", "Bearer " + exitToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paidAmount").value(90.0))
@@ -411,13 +422,11 @@ class PayAtEntryWorkflowIntegrationTests {
                 .andExpect(jsonPath("$.refundDue").value(20.0))
                 .andExpect(jsonPath("$.estimatedDurationMinutes").value(180));
 
-        // Exit with paymentMethod fails because prepaid covers actual charge
         mockMvc.perform(post("/sessions/{sessionId}/exit", session2Id).header("Authorization", "Bearer " + exitToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paymentId\":null,\"paymentMethod\":\"CASH\"}"))
                 .andExpect(status().isConflict());
 
-        // Exit with paymentMethod null records refund and completes
         mockMvc.perform(post("/sessions/{sessionId}/exit", session2Id).header("Authorization", "Bearer " + exitToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paymentId\":null,\"paymentMethod\":null}"))

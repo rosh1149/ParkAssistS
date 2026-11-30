@@ -65,22 +65,30 @@ public class LiveAvailabilityWebSocketHandler extends TextWebSocketHandler {
         sessions.remove(session);
     }
 
+    /** Sends the event only to connections authenticated for the event's facility. */
     public void broadcast(Object event) {
         if (sessions.isEmpty()) {
+            return;
+        }
+        java.util.UUID facilityId = event instanceof com.parkassist.realtime.dto.LiveEvent liveEvent ? liveEvent.facilityId() : null;
+        if (facilityId == null) {
+            log.debug("Dropping live event without a facility scope");
             return;
         }
         try {
             String json = objectMapper.writeValueAsString(event);
             TextMessage textMessage = new TextMessage(json);
             for (WebSocketSession session : sessions) {
-                if (session.isOpen()) {
-                    try {
-                        synchronized (session) {
-                            session.sendMessage(textMessage);
-                        }
-                    } catch (Exception ex) {
-                        log.warn("Failed to send WebSocket message to session {}: {}", session.getId(), ex.getMessage());
+                if (!session.isOpen() || !facilityId.equals(session.getAttributes().get(
+                        com.parkassist.realtime.config.WebSocketConfig.FACILITY_ATTRIBUTE))) {
+                    continue;
+                }
+                try {
+                    synchronized (session) {
+                        session.sendMessage(textMessage);
                     }
+                } catch (Exception ex) {
+                    log.warn("Failed to send WebSocket message to session {}: {}", session.getId(), ex.getMessage());
                 }
             }
         } catch (Exception ex) {

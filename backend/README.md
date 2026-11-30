@@ -38,6 +38,32 @@ The `dev` profile creates the login page's demo facility and any missing demo ac
 
 For an existing PostgreSQL database, apply `src/main/resources/db/migration/V20261130_01__users_mfa_enabled_default_false.sql` once. For the controlled one-time administrator recovery flow, also review and apply `src/main/resources/db/migration/V20261130_02__admin_bootstrap_recovery.sql`. The latter creates bootstrap state and allows a system-attributed audit row only for `ADMIN_BOOTSTRAPPED`; it does not delete or update existing facilities, users, parking data, or passwords. The project does not run SQL migrations automatically.
 
+### December 2026 enhancements (payments, features, analytics)
+
+For an existing database, back it up and apply `src/main/resources/db/migration/V20261201_01__payments_features_analytics.sql` once:
+
+```powershell
+psql -h localhost -U postgres -d parkassist -f src/main/resources/db/migration/V20261201_01__payments_features_analytics.sql
+```
+
+It only adds tables, nullable columns, indexes and widened CHECK constraints, never updates or deletes rows, and is safe to re-run. Apply it to `parkassist_test` as well, or let the test run's Hibernate `update` create the new tables.
+
+Because Hibernate `update` cannot widen existing enum CHECK constraints, the backend also widens them at startup when they are missing new values such as `BANK_TRANSFER`. This changes no data. Set `app.schema.sync-enum-checks=false` to disable it if schema changes must only come from the SQL file.
+
+Optional: `PARKASSIST_DATA_KEY` (base64 of 32 random bytes) encrypts stored bank account numbers. Without it, a key is derived from `PARKASSIST_JWT_SECRET`, so set a dedicated data key **before** you ever rotate the JWT secret, or re-enter the bank account afterwards.
+
+### Sample data for demonstrations
+
+The opt-in `demo-data` profile adds about 90 days of realistic history (sessions, payments by method, a few verified bank transfers and admin override exits) plus vehicles currently parked and two transfers awaiting verification:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'dev,demo-data'          # 'dev' also creates the demo accounts
+$env:PARKASSIST_DEMO_FACILITY_ID = '<facility uuid>'   # required only if the database has more than one facility
+.\mvnw.cmd spring-boot:run
+```
+
+It is additive and conservative. It reuses existing areas, pricing and features, and creates a sample layout only when the facility has none. Live vehicles only take slots that are currently free. Seeded tickets start with `DM-`, and a second run does nothing. It never writes payment/bank settings. Remove `demo-data` from the profiles afterwards. Optional: `PARKASSIST_DEMO_DAYS` (default 90) and `PARKASSIST_DEMO_TIMEZONE` (default `Asia/Kolkata`).
+
 ## First use
 
 1. `POST /auth/onboarding` creates the first facility and its ADMIN user atomically.

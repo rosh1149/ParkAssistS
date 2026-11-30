@@ -1,772 +1,452 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bike, Car, CheckCircle2, Clock, Info, LogIn, MapPin, ShieldAlert, Sparkles, Truck, Zap } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLanguage } from '../../context/LanguageContext';
 import { entryApi } from '../../api/entryApi';
 import { parkingApi } from '../../api/parkingApi';
+import { paymentApi } from '../../api/paymentApi';
 import { getErrorMessage } from '../../api/client';
 import type {
-  VehicleCategory,
-  RequirementPreference,
-  ParkingArea,
-  ParkingSlot,
-  ParkingFeature,
+  AllocationCandidate,
+  AllocationResponse,
+  AvailablePaymentMethod,
   EntryResponse,
+  ParkingFeature,
   PaymentMethod,
-  PaymentTiming,
+  RequirementPreference,
+  VehicleCategory,
 } from '../../types';
 import { Navbar } from '../../components/common/Navbar';
-import { Alert } from '../../components/common/Alert';
 import { TicketCard } from '../../components/ticket/TicketCard';
-import { LoadingSpinner } from '../../components/common/LoadingSpinner';
-import {
-  Car,
-  Bike,
-  Truck,
-  Zap,
-  CheckCircle2,
-  RotateCcw,
-  Sparkles,
-  Layers,
-  ArrowRight,
-  ShieldCheck,
-  Check,
-  QrCode,
-  Banknote,
-  CreditCard,
-  Receipt,
-  Clock,
-} from 'lucide-react';
+import { AvailabilityPanel } from '../../components/live/AvailabilityPanel';
+import { PaymentMethodPicker, referenceError } from '../../components/payment/PaymentMethodPicker';
+import { useLiveAvailability } from '../../hooks/useLiveAvailability';
+import { Banner, Button, Card, Field, Input, PageHeader, Segmented, Select, Skeleton, StatusPill, Toggle } from '../../components/ui';
+import { VEHICLE_LABELS, money, plateError, timeOnly } from '../../lib/format';
 
 interface RecentEntry {
   ticketNumber: string;
   licensePlate: string;
-  areaName: string;
-  slotNumber: string | null;
+  location: string;
   category: VehicleCategory;
-  electric: boolean;
   time: string;
-  paymentTiming?: PaymentTiming | null;
-  paidAmount?: number | null;
-  paymentMethod?: PaymentMethod | null;
-  estimatedDurationMinutes?: number | null;
 }
+
+interface PendingHold {
+  assignmentId: string;
+  plateKey: string;
+  candidate: AllocationCandidate;
+  expiresAt: string;
+}
+
+const CATEGORY_OPTIONS: { value: VehicleCategory; label: string; icon: React.ReactNode }[] = [
+  { value: 'TWO_WHEELER', label: '2-wheeler', icon: <Bike className="h-4 w-4" aria-hidden /> },
+  { value: 'FOUR_WHEELER', label: '4-wheeler', icon: <Car className="h-4 w-4" aria-hidden /> },
+  { value: 'COMMERCIAL', label: 'Commercial', icon: <Truck className="h-4 w-4" aria-hidden /> },
+];
+
+const plateKey = (plate: string) => plate.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export const EntryStaffDashboard: React.FC = () => {
   const { user } = useAuth();
-  const { t } = useLanguage();
+  const isAdmin = user?.role === 'ADMIN';
+  const plateRef = useRef<HTMLInputElement>(null);
 
-  // Workflow step: 'FORM' for input entry details, 'TICKET' once auto-allocated
-  const [step, setStep] = useState<'FORM' | 'TICKET'>('FORM');
-
-  // Form input states
-  const [vehicleCategory, setVehicleCategory] = useState<VehicleCategory>('FOUR_WHEELER');
-  const [electric, setElectric] = useState<boolean>(false);
-  const [licensePlate, setLicensePlate] = useState<string>('');
+  const [plate, setPlate] = useState('');
+  const [plateTouched, setPlateTouched] = useState(false);
+  const [category, setCategory] = useState<VehicleCategory>('FOUR_WHEELER');
+  const [electric, setElectric] = useState(false);
   const [preference, setPreference] = useState<RequirementPreference>('ANY');
-  const [requestedFeatureId, setRequestedFeatureId] = useState<string>('');
-  const [expectedDurationMinutes, setExpectedDurationMinutes] = useState<number>(180); // Default: 3 hours
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
+  const [featureId, setFeatureId] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(null);
+  const [reference, setReference] = useState('');
+  const [referenceTouched, setReferenceTouched] = useState(false);
 
-  // Loaded metadata & live facility status
-  const [areas, setAreas] = useState<ParkingArea[]>([]);
-  const [slots, setSlots] = useState<ParkingSlot[]>([]);
   const [features, setFeatures] = useState<ParkingFeature[]>([]);
-
-  // Generated Ticket info
-  const [issuedEntry, setIssuedEntry] = useState<EntryResponse | null>(null);
-  const [allocatedAreaName, setAllocatedAreaName] = useState<string>('');
-  const [allocatedSlotNumber, setAllocatedSlotNumber] = useState<string | null>(null);
-  const [paidEntryAmount, setPaidEntryAmount] = useState<number | null>(null);
-  const [paidEntryMethod, setPaidEntryMethod] = useState<PaymentMethod | null>(null);
-
-  // Recent entries for the current session
-  const [recentEntries, setRecentEntries] = useState<RecentEntry[]>([]);
-
-  // UI status
-  const [loading, setLoading] = useState(false);
-  const [fetchingData, setFetchingData] = useState(true);
+  const [methods, setMethods] = useState<AvailablePaymentMethod[]>([]);
+  const [preview, setPreview] = useState<AllocationResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [issued, setIssued] = useState<EntryResponse | null>(null);
+  const [recent, setRecent] = useState<RecentEntry[]>([]);
+  const pendingHold = useRef<PendingHold | null>(null);
+  const [previewTick, setPreviewTick] = useState(0);
 
-  const fetchParkingState = async () => {
-    try {
-      const [areasData, slotsData, featuresData] = await Promise.all([
-        parkingApi.listAreas(),
-        parkingApi.listSlots(),
-        parkingApi.listFeatures(),
-      ]);
-      setAreas(areasData);
-      setSlots(slotsData);
-      setFeatures(featuresData);
-    } catch (err) {
-      console.error('Failed to load facility data', err);
-    } finally {
-      setFetchingData(false);
-    }
-  };
+  const live = useLiveAvailability((event) => {
+    if (['VEHICLE_ENTERED', 'VEHICLE_EXITED', 'SLOT_UPDATED', 'HOLD_EXPIRED'].includes(event.type)) setPreviewTick((t) => t + 1);
+  });
 
   useEffect(() => {
-    fetchParkingState();
+    parkingApi.listFeatures().then(setFeatures).catch(() => setFeatures([]));
+    paymentApi.available().then((list) => {
+      setMethods(list);
+      setPaymentMethod((current) => current ?? list[0]?.method ?? null);
+    }).catch(() => setMethods([]));
   }, []);
 
-  // 100% Fully Automated Slot Allocation, Pay-at-Entry processing & Ticket Issuance
-  const handleAutoAllocateAndSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    setLoading(true);
+  const activeFeatures = useMemo(() => features.filter((feature) => feature.status === 'ACTIVE'), [features]);
+  const selectedFeature = activeFeatures.find((feature) => feature.id === featureId) ?? null;
 
-    try {
-      // Step 1: Query rule engine for the best available slot automatically
-      const recResponse = await entryApi.getRecommendation({
-        vehicleCategory,
-        electric,
-        preference,
-        requestedFeatureId: preference === 'FEATURE' && requestedFeatureId ? requestedFeatureId : null,
-        expectedDurationMinutes,
-      });
-
-      if (!recResponse.recommendation) {
-        setError(
-          recResponse.message ||
-            'No available parking slot found matching the requested category and requirements.'
-        );
-        setLoading(false);
-        return;
-      }
-
-      const rec = recResponse.recommendation;
-
-      // Step 2: Create vehicle record
-      const vehicle = await entryApi.createVehicle({
-        vehicleCategory,
-        electric,
-        licensePlate: licensePlate.trim() ? licensePlate.trim().toUpperCase() : undefined,
-      });
-
-      // Step 3: Automatically assign and reserve the recommended parking slot
-      const assignment = await entryApi.assignParking({
-        vehicleId: vehicle.id,
-        areaId: rec.areaId,
-        slotId: rec.slotId,
-        recommendedAreaId: rec.areaId,
-        recommendedSlotId: rec.slotId,
-        preference,
-        requestedFeatureId: preference === 'FEATURE' && requestedFeatureId ? requestedFeatureId : null,
-      });
-
-      // Step 4: Finalize session with paymentMethod & expectedDurationMinutes
-      const isPayAtEntry = rec.paymentTiming === 'PAY_AT_ENTRY';
-      const entryResult = await entryApi.createSession(
-        assignment.assignmentId,
-        isPayAtEntry ? paymentMethod : undefined,
-        expectedDurationMinutes
-      );
-
-      let recordedAmount: number | null = null;
-      let recordedMethod: PaymentMethod | null = null;
-
-      if (entryResult.payment) {
-        recordedAmount = entryResult.payment.amount;
-        recordedMethod = entryResult.payment.paymentMethod;
-      } else if (entryResult.paymentTiming === 'PAY_AT_ENTRY') {
-        // Fallback: if session was created without payment, record via /payments
-        const payRes = await entryApi.recordPayment({
-          sessionId: entryResult.sessionId,
-          paymentMethod,
-        });
-        recordedAmount = payRes.amount;
-        recordedMethod = payRes.paymentMethod;
-      }
-
-      setIssuedEntry(entryResult);
-      setAllocatedAreaName(rec.areaName);
-      setAllocatedSlotNumber(rec.slotNumber);
-      setPaidEntryAmount(recordedAmount);
-      setPaidEntryMethod(recordedMethod);
-      setStep('TICKET');
-      setSuccess(
-        isPayAtEntry
-          ? `Slot allocated, ₹${recordedAmount || rec.estimatedPrice || ''} payment recorded via ${recordedMethod || paymentMethod}, and ticket issued!`
-          : t('entrySuccessMessage')
-      );
-
-      // Add to session's recent entries
-      setRecentEntries((prev) => [
-        {
-          ticketNumber: entryResult.ticket.ticketNumber,
-          licensePlate: licensePlate.trim() ? licensePlate.trim().toUpperCase() : 'Unregistered',
-          areaName: rec.areaName,
-          slotNumber: rec.slotNumber,
-          category: vehicleCategory,
+  // Non-binding preview of where the vehicle will go and what it costs. Nothing is reserved here.
+  useEffect(() => {
+    if (isAdmin || (preference === 'FEATURE' && !featureId)) {
+      setPreview(null);
+      return;
+    }
+    const controller = { cancelled: false };
+    setPreviewLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await entryApi.getRecommendation({
+          vehicleCategory: category,
           electric,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          paymentTiming: entryResult.paymentTiming,
-          paidAmount: recordedAmount,
-          paymentMethod: recordedMethod,
-          estimatedDurationMinutes: expectedDurationMinutes,
-        },
-        ...prev.slice(0, 4),
-      ]);
+          preference,
+          requestedFeatureId: preference === 'FEATURE' ? featureId : null,
+        });
+        if (!controller.cancelled) setPreview(result);
+      } catch (err) {
+        if (!controller.cancelled) {
+          setPreview(null);
+          setError(getErrorMessage(err));
+        }
+      } finally {
+        if (!controller.cancelled) setPreviewLoading(false);
+      }
+    }, 250);
+    return () => {
+      controller.cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [category, electric, preference, featureId, previewTick, isAdmin]);
 
-      // Refresh live parking availability numbers
-      fetchParkingState();
+  const plateProblem = plateError(plate);
+  const recommendation = preview?.recommendation ?? null;
+  const payAtEntry = recommendation?.paymentTiming === 'PAY_AT_ENTRY';
+  const selectedMethod = methods.find((method) => method.method === paymentMethod) ?? null;
+  const refProblem = payAtEntry && selectedMethod?.requiresVerification ? referenceError(reference) : null;
+
+  const reset = useCallback(() => {
+    setIssued(null);
+    setPlate('');
+    setPlateTouched(false);
+    setElectric(false);
+    setPreference('ANY');
+    setFeatureId('');
+    setReference('');
+    setReferenceTouched(false);
+    setError(null);
+    pendingHold.current = null;
+    setPreviewTick((t) => t + 1);
+    window.setTimeout(() => plateRef.current?.focus(), 50);
+  }, []);
+
+  const issueTicket = async (candidate: AllocationCandidate, recommended: AllocationCandidate | null) => {
+    setPlateTouched(true);
+    setReferenceTouched(true);
+    if (plateProblem) {
+      plateRef.current?.focus();
+      return;
+    }
+    const timing = candidate.paymentTiming;
+    const needsPayment = timing === 'PAY_AT_ENTRY';
+    if (needsPayment && !paymentMethod) {
+      setError('Choose how the customer is paying the entry fee.');
+      return;
+    }
+    if (needsPayment && selectedMethod?.requiresVerification && referenceError(reference)) return;
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const key = plateKey(plate);
+      let hold = pendingHold.current;
+      // A hold created by a previous attempt for the same vehicle is reused instead of placing a second one.
+      if (!hold || hold.plateKey !== key || new Date(hold.expiresAt).getTime() < Date.now()) {
+        const vehicle = await entryApi.createVehicle({ vehicleCategory: category, electric, licensePlate: plate.trim() });
+        const assignment = await entryApi.assignParking({
+          vehicleId: vehicle.id,
+          areaId: candidate.areaId,
+          slotId: candidate.slotId,
+          recommendedAreaId: recommended?.areaId ?? null,
+          recommendedSlotId: recommended?.slotId ?? null,
+          preference,
+          requestedFeatureId: preference === 'FEATURE' ? featureId : null,
+        });
+        hold = { assignmentId: assignment.assignmentId, plateKey: key, candidate, expiresAt: assignment.expiresAt };
+        pendingHold.current = hold;
+      }
+      const entry = await entryApi.createSession(
+        hold.assignmentId,
+        needsPayment ? paymentMethod : null,
+        needsPayment && selectedMethod?.requiresVerification ? reference.trim() : null,
+      );
+      pendingHold.current = null;
+      setIssued(entry);
+      setRecent((list) => [
+        {
+          ticketNumber: entry.ticket.ticketNumber,
+          licensePlate: entry.licensePlate,
+          location: entry.slotNumber ? `${entry.areaName} · ${entry.slotNumber}` : entry.areaName,
+          category: entry.vehicleCategory,
+          time: entry.entryTime,
+        },
+        ...list.slice(0, 5),
+      ]);
+      live.refresh();
     } catch (err) {
       setError(getErrorMessage(err));
+      setPreviewTick((t) => t + 1);
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
-  const handleResetForNextVehicle = () => {
-    setStep('FORM');
-    setLicensePlate('');
-    setPreference('ANY');
-    setRequestedFeatureId('');
-    setIssuedEntry(null);
-    setAllocatedAreaName('');
-    setAllocatedSlotNumber(null);
-    setPaidEntryAmount(null);
-    setPaidEntryMethod(null);
-    setError(null);
-    setSuccess(null);
-    fetchParkingState();
+  const onSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (recommendation) issueTicket(recommendation, recommendation);
   };
 
-  // Compute live availability stats
-  const availableSlotsList = slots.filter((s) => s.status === 'AVAILABLE');
-  const occupiedSlotsList = slots.filter((s) => s.status === 'OCCUPIED' || s.status === 'HELD');
-  const availableEV = slots.filter((s) => s.status === 'AVAILABLE' && s.supportsEv).length;
-
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="flex min-h-screen flex-col bg-slate-50">
       <Navbar />
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <PageHeader
+          icon={<LogIn className="h-5 w-5" />}
+          title="Entry gate"
+          subtitle="Register the vehicle — the system assigns the best slot and stamps the entry time."
+          actions={issued && <Button variant="secondary" onClick={reset}>New entry</Button>}
+        />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex-1">
-        {/* Top Header Card */}
-        <div className="mb-6 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center p-2 rounded-xl bg-brand-50 text-brand-700">
-                <Car className="w-5 h-5" />
-              </span>
-              <div>
-                <h1 className="text-xl font-black text-slate-900 tracking-tight">
-                  {t('vehicleEntryTitle')}
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Automated entry console with Pay-at-Entry and Pay-at-Exit policy support
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              Auto-Allocation Active
-            </div>
-
-            {step === 'TICKET' && (
-              <button
-                type="button"
-                onClick={handleResetForNextVehicle}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Next Vehicle Entry
-              </button>
-            )}
-          </div>
-        </div>
-
-        {error && <Alert type="error" message={error} className="mb-6" onClose={() => setError(null)} />}
-        {success && <Alert type="success" message={success} className="mb-6" onClose={() => setSuccess(null)} />}
-
-        {/* STEP: TICKET ISSUED VIEW */}
-        {step === 'TICKET' && issuedEntry && (
-          <div className="py-4 animate-fadeIn">
-            <TicketCard
-              ticketNumber={issuedEntry.ticket.ticketNumber}
-              issuedAt={issuedEntry.ticket.issuedAt}
-              vehicleCategory={vehicleCategory}
-              licensePlate={licensePlate}
-              electric={electric}
-              areaName={allocatedAreaName}
-              slotNumber={allocatedSlotNumber}
-              operatorName={user?.username}
-              paymentTiming={issuedEntry.paymentTiming}
-              paidAmount={paidEntryAmount}
-              paymentMethod={paidEntryMethod}
-              paymentStatus={paidEntryAmount != null ? 'COMPLETED' : undefined}
-              estimatedDurationMinutes={expectedDurationMinutes}
-              onDone={handleResetForNextVehicle}
-            />
-          </div>
+        {isAdmin && (
+          <Banner tone="info" title="Preview mode">
+            Tickets can only be issued from an entry-staff account. Administrators can review availability and pricing here.
+          </Banner>
         )}
+        {error && <Banner tone="danger" onClose={() => setError(null)}>{error}</Banner>}
 
-        {/* STEP: CLEAN AUTOMATED ENTRY FORM */}
-        {step === 'FORM' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left Primary Column: Entry Form (7 cols) */}
-            <div className="lg:col-span-7">
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
-                <div className="border-b border-slate-100 pb-4 mb-6">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-brand-600" />
-                    {t('step1Vehicle')}
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Fill in vehicle information. The system automatically allocates the optimal slot and processes Pay-at-Entry or Pay-at-Exit policies.
-                  </p>
-                </div>
-
-                <form onSubmit={handleAutoAllocateAndSubmit} className="space-y-6">
-                  {/* 1. Vehicle Category Selection */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2.5">
-                      {t('category')} <span className="text-rose-500">*</span>
-                    </label>
-                    <div className="grid grid-cols-3 gap-3">
-                      {/* 4 Wheeler */}
-                      <button
-                        type="button"
-                        onClick={() => setVehicleCategory('FOUR_WHEELER')}
-                        className={`p-4 rounded-xl border-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
-                          vehicleCategory === 'FOUR_WHEELER'
-                            ? 'bg-brand-50/80 border-brand-600 text-brand-900 shadow-xs'
-                            : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <Car className={`w-6 h-6 ${vehicleCategory === 'FOUR_WHEELER' ? 'text-brand-600' : 'text-slate-500'}`} />
-                          {vehicleCategory === 'FOUR_WHEELER' && (
-                            <div className="w-4 h-4 rounded-full bg-brand-600 text-white flex items-center justify-center">
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="mt-3">
-                          <div className="text-sm font-bold">Car / 4W</div>
-                          <div className="text-[11px] text-slate-500 font-medium">Four Wheeler</div>
-                        </div>
-                      </button>
-
-                      {/* 2 Wheeler */}
-                      <button
-                        type="button"
-                        onClick={() => setVehicleCategory('TWO_WHEELER')}
-                        className={`p-4 rounded-xl border-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
-                          vehicleCategory === 'TWO_WHEELER'
-                            ? 'bg-brand-50/80 border-brand-600 text-brand-900 shadow-xs'
-                            : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <Bike className={`w-6 h-6 ${vehicleCategory === 'TWO_WHEELER' ? 'text-brand-600' : 'text-slate-500'}`} />
-                          {vehicleCategory === 'TWO_WHEELER' && (
-                            <div className="w-4 h-4 rounded-full bg-brand-600 text-white flex items-center justify-center">
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="mt-3">
-                          <div className="text-sm font-bold">Bike / 2W</div>
-                          <div className="text-[11px] text-slate-500 font-medium">Two Wheeler</div>
-                        </div>
-                      </button>
-
-                      {/* Commercial */}
-                      <button
-                        type="button"
-                        onClick={() => setVehicleCategory('COMMERCIAL')}
-                        className={`p-4 rounded-xl border-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
-                          vehicleCategory === 'COMMERCIAL'
-                            ? 'bg-brand-50/80 border-brand-600 text-brand-900 shadow-xs'
-                            : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <Truck className={`w-6 h-6 ${vehicleCategory === 'COMMERCIAL' ? 'text-brand-600' : 'text-slate-500'}`} />
-                          {vehicleCategory === 'COMMERCIAL' && (
-                            <div className="w-4 h-4 rounded-full bg-brand-600 text-white flex items-center justify-center">
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="mt-3">
-                          <div className="text-sm font-bold">Commercial</div>
-                          <div className="text-[11px] text-slate-500 font-medium">Bus / Truck / Van</div>
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 2. EV (Electric Vehicle) Toggle */}
-                  <div
-                    onClick={() => setElectric(!electric)}
-                    className={`p-4 rounded-xl border-2 transition-all flex items-center justify-between cursor-pointer ${
-                      electric
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-xs'
-                        : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`p-2 rounded-lg ${
-                          electric ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <Zap className="w-5 h-5 fill-current" />
-                      </div>
-                      <div>
-                        <div className="text-sm font-bold flex items-center gap-2">
-                          {t('electric')}
-                          {electric && (
-                            <span className="text-[10px] uppercase font-black tracking-wider bg-emerald-200 text-emerald-900 px-1.5 py-0.5 rounded">
-                              EV Required
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          Allocates to an EV-charging equipped parking bay
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="relative inline-flex items-center">
-                      <input
-                        type="checkbox"
-                        checked={electric}
-                        onChange={(e) => setElectric(e.target.checked)}
-                        className="sr-only peer"
+        {issued ? (
+          <TicketCard entry={issued} operatorName={user?.username} onNext={reset} />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form onSubmit={onSubmit} className="space-y-6 lg:col-span-7" noValidate>
+              <Card title="Vehicle" subtitle="Registration number is required for every entry.">
+                <div className="space-y-5">
+                  <Field label="Registration number" required error={plateTouched ? plateProblem : null} hint="Letters and digits, e.g. MH 12 AB 1234">
+                    {(id, describedBy) => (
+                      <Input
+                        id={id}
+                        ref={plateRef}
+                        aria-describedby={describedBy}
+                        autoFocus
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={20}
+                        value={plate}
+                        onChange={(event) => setPlate(event.target.value.toUpperCase())}
+                        onBlur={() => setPlateTouched(true)}
+                        invalid={plateTouched && !!plateProblem}
+                        placeholder="MH 12 AB 1234"
+                        className="h-14 font-mono text-2xl font-semibold tracking-widest uppercase"
                       />
-                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
-                    </div>
-                  </div>
+                    )}
+                  </Field>
 
-                  {/* 3. License Plate */}
-                  <div>
-                    <div className="flex justify-between items-center mb-1.5">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        {t('licensePlate')}
-                      </label>
-                      <span className="text-[11px] text-slate-400 font-medium">Optional</span>
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                    <div>
+                      <p className="mb-1.5 text-xs font-semibold text-slate-700">Vehicle type</p>
+                      <Segmented ariaLabel="Vehicle type" value={category} onChange={setCategory} options={CATEGORY_OPTIONS} />
                     </div>
-                    <input
-                      type="text"
-                      value={licensePlate}
-                      onChange={(e) => setLicensePlate(e.target.value.toUpperCase())}
-                      placeholder="e.g. MH 12 AB 1234"
-                      className="block w-full px-4 py-3 border border-slate-300 rounded-xl text-base font-mono font-bold uppercase placeholder:normal-case placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-brand-500 bg-white shadow-xs tracking-wider"
+                    <Toggle
+                      checked={electric}
+                      onChange={setElectric}
+                      label="Electric vehicle"
+                      description="Prefer EV-capable spaces"
+                      disabled={category === 'COMMERCIAL'}
                     />
                   </div>
+                </div>
+              </Card>
 
-                  {/* 4. Allocation Preference & Features */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                        {t('preference')}
-                      </label>
-                      <select
-                        value={preference}
-                        onChange={(e) => setPreference(e.target.value as RequirementPreference)}
-                        className="block w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 bg-white"
-                      >
-                        <option value="ANY">{t('ANY')}</option>
-                        <option value="LOWEST_PRICE">{t('LOWEST_PRICE')}</option>
-                        <option value="FEATURE">{t('FEATURE')}</option>
-                      </select>
+              <Card title="Allocation preference">
+                <div className="space-y-4">
+                  <Segmented<RequirementPreference>
+                    ariaLabel="Allocation preference"
+                    value={preference}
+                    onChange={(value) => {
+                      setPreference(value);
+                      if (value !== 'FEATURE') setFeatureId('');
+                    }}
+                    options={[
+                      { value: 'ANY', label: 'Best available' },
+                      { value: 'LOWEST_PRICE', label: 'Lowest price' },
+                      { value: 'FEATURE', label: 'Needs a feature', disabled: activeFeatures.length === 0 },
+                    ]}
+                  />
+                  {preference === 'FEATURE' && (
+                    <Field label="Required feature" required>
+                      {(id) => (
+                        <Select id={id} value={featureId} onChange={(event) => setFeatureId(event.target.value)}>
+                          <option value="">Select a feature…</option>
+                          {activeFeatures.map((feature) => (
+                            <option key={feature.id} value={feature.id}>{feature.featureName}</option>
+                          ))}
+                        </Select>
+                      )}
+                    </Field>
+                  )}
+                  {selectedFeature && selectedFeature.locations.length > 0 && (
+                    <ul className="space-y-1 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+                      {selectedFeature.locations.map((location) => (
+                        <li key={location.id} className="flex items-start gap-2">
+                          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
+                          <span className="flex-1">{location.position}</span>
+                          {location.status !== 'AVAILABLE' && (
+                            <StatusPill tone={location.status === 'IN_USE' ? 'warning' : 'danger'}>
+                              {location.status === 'IN_USE' ? 'In use' : 'Out of service'}
+                            </StatusPill>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </Card>
+
+              <Card title="Assignment" subtitle="Updates live as availability changes. The slot is held only when you issue the ticket.">
+                {previewLoading && !preview ? (
+                  <Skeleton className="h-20" />
+                ) : recommendation ? (
+                  <div className="space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-brand-100 bg-brand-50/50 p-4">
+                      <div>
+                        <p className="text-xs font-medium text-brand-800">Assigned location</p>
+                        <p className="text-2xl font-semibold text-slate-900">{recommendation.slotNumber ?? 'Open bay'}</p>
+                        <p className="text-sm text-slate-600">{recommendation.areaName}</p>
+                      </div>
+                      <div className="text-right">
+                        <StatusPill tone={payAtEntry ? 'warning' : 'info'}>{payAtEntry ? 'Pay at entry' : 'Pay at exit'}</StatusPill>
+                        {recommendation.estimatedPrice != null && (
+                          <p className="mt-1 text-sm text-slate-600">
+                            {payAtEntry ? 'Entry fee ' : 'From '}
+                            <span className="font-semibold text-slate-900">{money(recommendation.estimatedPrice)}</span>
+                          </p>
+                        )}
+                      </div>
                     </div>
 
-                    {preference === 'FEATURE' && (
+                    {payAtEntry && (
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                          {t('selectFeature')} <span className="text-rose-500">*</span>
-                        </label>
-                        <select
-                          value={requestedFeatureId}
-                          onChange={(e) => setRequestedFeatureId(e.target.value)}
-                          required={preference === 'FEATURE'}
-                          className="block w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 bg-white"
-                        >
-                          <option value="">-- Choose Feature --</option>
-                          {features.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.featureName}
-                            </option>
+                        <p className="mb-2 text-xs font-semibold text-slate-700">Entry fee payment</p>
+                        {methods.length === 0 ? (
+                          <Banner tone="warning">No payment methods are enabled. Ask an administrator to enable one.</Banner>
+                        ) : (
+                          <PaymentMethodPicker
+                            methods={methods}
+                            value={paymentMethod}
+                            onChange={setPaymentMethod}
+                            reference={reference}
+                            onReferenceChange={setReference}
+                            referenceError={referenceTouched ? refProblem : null}
+                            disabled={submitting}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="flex items-center gap-1.5 text-xs text-slate-500">
+                        <Clock className="h-3.5 w-3.5" aria-hidden /> Entry time is recorded by the server when the ticket is issued.
+                      </p>
+                      <Button type="submit" size="lg" loading={submitting} disabled={isAdmin || (plateTouched && !!plateProblem)} icon={<CheckCircle2 className="h-5 w-5" />}>
+                        {payAtEntry ? 'Collect fee & issue ticket' : 'Issue ticket'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : isAdmin ? (
+                  <p className="text-sm text-slate-500">Slot assignment runs when entry staff register a vehicle.</p>
+                ) : preference === 'FEATURE' && !featureId ? (
+                  <p className="text-sm text-slate-500">Choose the required feature to see the assignment.</p>
+                ) : (
+                  <div className="space-y-4">
+                    <Banner tone="warning" title="No suitable slot">
+                      {preview?.message || `No ${VEHICLE_LABELS[category]} space matches this request right now.`}
+                    </Banner>
+                    {preview && preview.alternatives.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-slate-700">Alternatives you can offer</p>
+                        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                          {preview.alternatives.slice(0, 5).map((alt) => (
+                            <li key={`${alt.areaId}-${alt.slotId}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                              <div className="text-sm">
+                                <p className="font-medium text-slate-900">{alt.slotNumber ? `${alt.areaName} · ${alt.slotNumber}` : alt.areaName}</p>
+                                <p className="text-xs text-slate-500">{alt.reason}</p>
+                              </div>
+                              <Button size="sm" variant="secondary" loading={submitting} disabled={isAdmin} onClick={() => issueTicket(alt, null)}>
+                                Use this space
+                              </Button>
+                            </li>
                           ))}
-                        </select>
+                        </ul>
+                        <p className="mt-2 text-xs text-slate-500">Choosing an alternative is recorded as a manual override in the audit log.</p>
                       </div>
                     )}
                   </div>
-
-                  {/* 5. Expected Parking Duration */}
-                  <div className="p-4 bg-blue-50/70 rounded-xl border border-blue-200">
-                    <div className="flex items-center justify-between mb-2">
-                      <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-blue-600" />
-                        {t('expectedDuration')}
-                      </label>
-                      <span className="text-[11px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full border border-blue-200">
-                        {Math.floor(expectedDurationMinutes / 60)} hr {expectedDurationMinutes % 60 > 0 ? `${expectedDurationMinutes % 60}m` : ''}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-5 gap-2 mb-2.5">
-                      {[
-                        { label: '1 hr', mins: 60 },
-                        { label: '2 hrs', mins: 120 },
-                        { label: '3 hrs', mins: 180 },
-                        { label: '4 hrs', mins: 240 },
-                        { label: '8 hrs', mins: 480 },
-                      ].map((preset) => (
-                        <button
-                          key={preset.mins}
-                          type="button"
-                          onClick={() => setExpectedDurationMinutes(preset.mins)}
-                          className={`py-1.5 px-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            expectedDurationMinutes === preset.mins
-                              ? 'bg-blue-600 text-white shadow-xs'
-                              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-slate-600 font-medium">Custom Duration:</span>
-                      <input
-                        type="number"
-                        min="15"
-                        max="1440"
-                        step="15"
-                        value={expectedDurationMinutes}
-                        onChange={(e) => setExpectedDurationMinutes(Math.max(15, parseInt(e.target.value) || 60))}
-                        className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-md font-mono font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      />
-                      <span className="text-slate-500 font-medium">minutes</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500 mt-2">
-                      Used to calculate upfront fees for Pay-at-Entry rules. Duration is settled upon exit (additional payment for overtime or refund for early departure).
-                    </p>
-                  </div>
-
-                  {/* 6. Payment Method Selection (Active if Pay-at-Entry applies) */}
-                  <div className="p-4 bg-slate-50/80 rounded-xl border border-slate-200">
-                    <div className="flex items-center justify-between mb-2">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        {t('paymentMethod')}
-                      </label>
-                      <span className="text-[11px] font-semibold text-brand-700 bg-brand-50 px-2 py-0.5 rounded-full border border-brand-200">
-                        For Pay-at-Entry Rules
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-4 gap-2">
-                      {(['UPI', 'CASH', 'CARD', 'OTHER'] as PaymentMethod[]).map((method) => (
-                        <button
-                          key={method}
-                          type="button"
-                          onClick={() => setPaymentMethod(method)}
-                          className={`py-2 px-1 rounded-lg border text-xs font-bold transition-all flex flex-col items-center gap-1 cursor-pointer ${
-                            paymentMethod === method
-                              ? 'bg-brand-600 text-white border-brand-700 shadow-xs ring-1 ring-brand-300'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {method === 'UPI' && <QrCode className="w-4 h-4" />}
-                          {method === 'CASH' && <Banknote className="w-4 h-4" />}
-                          {method === 'CARD' && <CreditCard className="w-4 h-4" />}
-                          {method === 'OTHER' && <Receipt className="w-4 h-4" />}
-                          <span className="text-[11px]">{t(method)}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[10px] text-slate-400 mt-2">
-                      If the facility pricing policy requires payment at entry, it will be automatically collected via this method. Pay-at-Exit policies remain free at admission.
-                    </p>
-                  </div>
-
-                  {/* Submit Button */}
-                  <div className="pt-2">
-                    <button
-                      type="submit"
-                      disabled={loading}
-                      className="w-full flex justify-center items-center gap-3 py-4 px-6 rounded-xl shadow-md text-base font-bold text-white bg-brand-600 hover:bg-brand-700 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {loading ? (
-                        <>
-                          <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>{t('processingEntry')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-5 h-5" />
-                          <span>{t('autoAllocateAndIssue')}</span>
-                          <ArrowRight className="w-5 h-5" />
-                        </>
-                      )}
-                    </button>
-                    <p className="text-center text-[11px] text-slate-500 mt-2.5 flex items-center justify-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      {t('instantAllocationNotice')}
-                    </p>
-                  </div>
-                </form>
-              </div>
-            </div>
-
-            {/* Right Column: Live Facility Availability & Summary (5 cols) */}
-            <div className="lg:col-span-5 space-y-6">
-              {/* Live Availability Card */}
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-brand-600" />
-                    {t('liveAvailability')}
-                  </h3>
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700">
-                    {availableSlotsList.length} Free Spots
-                  </span>
-                </div>
-
-                {fetchingData ? (
-                  <LoadingSpinner />
-                ) : (
-                  <>
-                    {/* Key Counter Badges */}
-                    <div className="grid grid-cols-2 gap-3 mb-5">
-                      <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
-                        <span className="text-[11px] font-bold text-emerald-700 block uppercase">
-                          Available Slots
-                        </span>
-                        <span className="text-2xl font-black text-emerald-950 mt-0.5 block">
-                          {availableSlotsList.length}
-                        </span>
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                        <span className="text-[11px] font-bold text-slate-500 block uppercase">
-                          Occupied / Held
-                        </span>
-                        <span className="text-2xl font-black text-slate-900 mt-0.5 block">
-                          {occupiedSlotsList.length}
-                        </span>
-                      </div>
-                      <div className="p-3 bg-blue-50/70 rounded-xl border border-blue-200">
-                        <span className="text-[11px] font-bold text-blue-700 block uppercase flex items-center gap-1">
-                          <Zap className="w-3 h-3 fill-blue-600" /> EV Ready
-                        </span>
-                        <span className="text-2xl font-black text-blue-950 mt-0.5 block">
-                          {availableEV}
-                        </span>
-                      </div>
-                      <div className="p-3 bg-purple-50/70 rounded-xl border border-purple-200">
-                        <span className="text-[11px] font-bold text-purple-700 block uppercase">
-                          Total Configured
-                        </span>
-                        <span className="text-2xl font-black text-purple-950 mt-0.5 block">
-                          {slots.length}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Parking Areas Live Status */}
-                    <div className="space-y-3">
-                      <div className="text-xs font-bold text-slate-600 uppercase tracking-wider">
-                        Area Capacity Status
-                      </div>
-                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                        {areas.map((area) => {
-                          const areaSlots = slots.filter((s) => s.areaId === area.id);
-                          const isCapacity = area.areaType === 'CAPACITY_BASED';
-                          const total = isCapacity ? area.maxCapacity || 0 : areaSlots.length;
-                          const occupied = isCapacity
-                            ? area.currentOccupancy || 0
-                            : areaSlots.filter((s) => s.status === 'OCCUPIED' || s.status === 'HELD').length;
-                          const free = Math.max(0, total - occupied);
-                          const pct = total > 0 ? Math.min(100, Math.round((occupied / total) * 100)) : 0;
-
-                          return (
-                            <div
-                              key={area.id}
-                              className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs"
-                            >
-                              <div className="flex justify-between items-center mb-1.5">
-                                <span className="font-bold text-slate-900">{area.name}</span>
-                                <span className="font-semibold text-slate-600">
-                                  {free} / {total} free
-                                </span>
-                              </div>
-                              <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-                                <div
-                                  className={`h-2 rounded-full transition-all duration-500 ${
-                                    pct > 90 ? 'bg-rose-500' : pct > 70 ? 'bg-amber-500' : 'bg-brand-500'
-                                  }`}
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </>
                 )}
-              </div>
+              </Card>
+            </form>
 
-              {/* Recent Entries Feed */}
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    {t('recentEntries')}
-                  </h3>
-                  <span className="text-[11px] text-slate-500 font-medium">This shift</span>
-                </div>
+            <aside className="space-y-6 lg:col-span-5">
+              <AvailabilityPanel data={live.data} status={live.status} error={live.error} highlightAreaId={recommendation?.areaId} />
 
-                {recentEntries.length === 0 ? (
-                  <p className="text-xs text-slate-400 py-4 text-center italic">
-                    {t('noRecentEntries')}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {recentEntries.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <div className="font-mono font-bold text-slate-900">
-                            {item.licensePlate}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {item.slotNumber ? `${item.areaName} - ${item.slotNumber}` : item.areaName}
-                            {item.estimatedDurationMinutes ? ` • Est: ${Math.round(item.estimatedDurationMinutes / 60)}h` : ''}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span className="font-mono font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200 block text-[11px]">
-                            {item.ticketNumber}
-                          </span>
-                          <span className="text-[10px] text-slate-400 mt-0.5 block">{item.time}</span>
-                          {item.paymentTiming === 'PAY_AT_ENTRY' && item.paidAmount != null ? (
-                            <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                              Paid ₹{item.paidAmount} ({item.paymentMethod})
-                            </span>
-                          ) : (
-                            <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-50 text-blue-700">
-                              Pay at Exit
-                            </span>
+              {activeFeatures.length > 0 && (
+                <Card title="Facility features" subtitle="Where to direct customers">
+                  <ul className="space-y-3">
+                    {activeFeatures.slice(0, 6).map((feature) => (
+                      <li key={feature.id}>
+                        <p className="flex items-center gap-1.5 text-sm font-medium text-slate-900">
+                          {feature.category === 'EV_CHARGING' ? <Zap className="h-4 w-4 text-amber-500" aria-hidden /> : <Sparkles className="h-4 w-4 text-brand-600" aria-hidden />}
+                          {feature.featureName}
+                          {feature.locations.length > 0 && (
+                            <span className="text-xs font-normal text-slate-500">· {feature.availableLocations}/{feature.locations.length} available</span>
                           )}
-                        </div>
-                      </div>
+                        </p>
+                        {feature.locations.slice(0, 3).map((location) => (
+                          <p key={location.id} className="ml-5 text-xs text-slate-500">{location.position}</p>
+                        ))}
+                      </li>
                     ))}
-                  </div>
+                  </ul>
+                </Card>
+              )}
+
+              <Card title="Recent entries" subtitle="This session">
+                {recent.length === 0 ? (
+                  <p className="flex items-center gap-2 text-sm text-slate-500"><Info className="h-4 w-4" aria-hidden /> Tickets you issue appear here.</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {recent.map((item) => (
+                      <li key={item.ticketNumber} className="flex items-center justify-between gap-3 py-2 text-sm">
+                        <div className="min-w-0">
+                          <p className="font-mono font-semibold text-slate-900">{item.licensePlate}</p>
+                          <p className="truncate text-xs text-slate-500">{item.location} · {VEHICLE_LABELS[item.category]}</p>
+                        </div>
+                        <div className="text-right text-xs text-slate-500">
+                          <p className="font-mono">{item.ticketNumber}</p>
+                          <p>{timeOnly(item.time)}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </div>
-            </div>
+              </Card>
+
+              {!isAdmin && (
+                <p className="flex items-start gap-2 px-1 text-xs text-slate-500">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                  A vehicle that is already parked cannot be issued a second ticket. Process its exit first.
+                </p>
+              )}
+            </aside>
           </div>
         )}
       </main>

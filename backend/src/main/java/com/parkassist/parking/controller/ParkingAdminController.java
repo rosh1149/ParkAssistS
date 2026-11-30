@@ -131,7 +131,24 @@ public class ParkingAdminController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN')")
     public ParkingFeatureResponse createFeature(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ParkingFeatureRequest request) {
-        return featureService.create(AuthenticatedUser.from(jwt).facilityId(), request);
+        AuthenticatedUser user = AuthenticatedUser.from(jwt);
+        return featureService.create(user.facilityId(), user.userId(), request);
+    }
+
+    @PutMapping("/parking-features/{featureId}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ParkingFeatureResponse updateFeature(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID featureId,
+                                                @Valid @RequestBody ParkingFeatureRequest request) {
+        AuthenticatedUser user = AuthenticatedUser.from(jwt);
+        return featureService.update(user.facilityId(), user.userId(), featureId, request);
+    }
+
+    @DeleteMapping("/parking-features/{featureId}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public MessageResponse deleteFeature(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID featureId) {
+        AuthenticatedUser user = AuthenticatedUser.from(jwt);
+        featureService.delete(user.facilityId(), user.userId(), featureId);
+        return new MessageResponse("Feature deleted.");
     }
 
     @GetMapping("/parking-features")
