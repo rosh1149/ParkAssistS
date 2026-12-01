@@ -1,4 +1,6 @@
-export type UserRole = 'ADMIN' | 'STAFF_ENTRY' | 'STAFF_EXIT';
+export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'STAFF_ENTRY' | 'STAFF_EXIT';
+
+export type FacilityType = 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER';
 
 export type VehicleCategory = 'TWO_WHEELER' | 'FOUR_WHEELER' | 'COMMERCIAL';
 
@@ -44,18 +46,32 @@ export type AuditActionType =
 
 // Auth Types
 export interface AuthenticatedUser {
-  userId: string;
+  id: string;
   role: UserRole;
-  facilityId: string;
+  facilityId: string | null;
+  username: string | null;
+  name: string | null;
+  facilityName: string | null;
 }
 
 export interface LoginResponse {
-  token: string;
-  user: {
-    id: string;
-    role: UserRole;
-    facilityId: string;
-  };
+  token: string | null;
+  refreshToken: string | null;
+  user: AuthenticatedUser | null;
+  mfaRequired: boolean;
+  mfaToken: string | null;
+  captchaRequired: boolean;
+  captchaChallenge: { challengeId: string; question: string } | null;
+}
+
+export interface MyFacility {
+  id: string;
+  code: string | null;
+  name: string;
+  city: string | null;
+  status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  home: boolean;
+  current: boolean;
 }
 
 export interface OnboardingRequest {
@@ -63,16 +79,30 @@ export interface OnboardingRequest {
   facilityType: 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER';
   address: string;
   holdTimeoutSeconds?: number;
+  city?: string | null;
+  state?: string | null;
+  postalCode?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  totalCapacity?: number | null;
+  floors?: number | null;
+  operatingHours?: string | null;
+  description?: string | null;
   adminName: string;
   username: string;
   password: string;
+  confirmPassword?: string;
+  invitationCode?: string;
 }
 
 export interface OnboardingResponse {
-  facilityId: string;
-  adminUserId: string;
+  facilityId: string | null;
+  adminUserId: string | null;
   facilityName: string;
   username: string;
+  status: 'ACTIVE' | 'PENDING_APPROVAL' | string;
+  requestId: string | null;
+  message: string | null;
 }
 
 export interface StaffMember {

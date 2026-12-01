@@ -21,6 +21,8 @@ export default defineConfig({
       '/payments': 'http://localhost:8080',
       '/reports': 'http://localhost:8080',
       '/payment-settings': 'http://localhost:8080',
+      '/platform': 'http://localhost:8080',
+      '/public': 'http://localhost:8080',
       '/availability': 'http://localhost:8080',
       '/ws': { target: 'ws://localhost:8080', ws: true },
     },

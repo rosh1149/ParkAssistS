@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import axios from 'axios';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { authApi } from '../../api/authApi';
@@ -11,29 +12,42 @@ interface LoginPageProps {
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) => {
-  const { login } = useAuth();
+  const { establish, notice, clearNotice } = useAuth();
   const { t } = useLanguage();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [captcha, setCaptcha] = useState<{ challengeId: string; question: string } | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [platformAccount, setPlatformAccount] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPlatformAccount(false);
     setLoading(true);
 
     try {
-      const response = await authApi.login(username, password);
-      await login(
-        response.token,
-        response.user.id,
-        response.user.role,
-        response.user.facilityId,
-        username
-      );
+      const response = mfaToken
+        ? await authApi.verifyMfa(mfaToken, mfaCode.trim())
+        : await authApi.login(username.trim(), password, captcha?.challengeId, captcha ? captchaAnswer.trim() : undefined);
+      if (response.mfaRequired && response.mfaToken) {
+        setMfaToken(response.mfaToken);
+        return;
+      }
+      if (response.captchaRequired && response.captchaChallenge) {
+        setCaptcha(response.captchaChallenge);
+        setCaptchaAnswer('');
+        setError('Answer the security question to continue.');
+        return;
+      }
+      await establish(response, username.trim());
     } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.data?.code === 'USE_PLATFORM_LOGIN') setPlatformAccount(true);
       setError(getErrorMessage(err));
     } finally {
       setLoading(false);
@@ -68,7 +82,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
             <p className="text-xs text-slate-500 mt-0.5">{t('loginSubtitle')}</p>
           </div>
 
+          {notice && <Alert type="warning" message={notice} className="mb-5" onClose={clearNotice} />}
           {error && <Alert type="error" message={error} className="mb-5" onClose={() => setError(null)} />}
+          {platformAccount && (
+            <a href="/super-admin/login" className="mb-5 block rounded-xl bg-slate-900 px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-slate-800">
+              Go to the Super Admin sign-in
+            </a>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -108,6 +128,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
                 />
               </div>
             </div>
+
+            {mfaToken && (
+              <div>
+                <label htmlFor="mfa-code" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Authenticator code</label>
+                <input id="mfa-code" inputMode="numeric" autoComplete="one-time-code" required maxLength={8} value={mfaCode} onChange={(e) => setMfaCode(e.target.value)}
+                  className="block w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-brand-500" placeholder="123456" autoFocus />
+                <p className="mt-1 text-xs text-slate-500">Enter the 6-digit code from your authenticator app.</p>
+              </div>
+            )}
+            {captcha && !mfaToken && (
+              <div>
+                <label htmlFor="captcha" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">{captcha.question}</label>
+                <input id="captcha" required value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)}
+                  className="block w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -165,6 +201,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
               <span>{t('needOnboarding')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+            <div className="mt-4 flex items-center justify-center gap-4 text-xs text-slate-500">
+              <a href="/find-parking" className="font-medium hover:text-slate-900">Find parking</a>
+              <span aria-hidden>·</span>
+              <a href="/super-admin/login" className="font-medium hover:text-slate-900">Platform administration</a>
+            </div>
           </div>
         </div>
       </div>

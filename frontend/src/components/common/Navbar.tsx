@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import type { Language } from '../../i18n/translations';
-import { Car, LogOut, Shield, LogIn, ArrowRightLeft } from 'lucide-react';
+import { Car, LogOut, Shield, LogIn, ArrowRightLeft, Building2 } from 'lucide-react';
 
 const ROLE_STYLE = {
   ADMIN: { icon: <Shield className="h-3.5 w-3.5" aria-hidden />, className: 'bg-violet-50 text-violet-800 ring-violet-200' },
@@ -24,10 +24,48 @@ const Clock: React.FC = () => {
   );
 };
 
+/** Lets an administrator assigned to several facilities move between them without signing in again. */
+const FacilitySwitcher: React.FC = () => {
+  const { facilities, user, switchFacility } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!user || facilities.length < 2) return null;
+  const onChange = async (id: string) => {
+    if (!id || id === user.facilityId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await switchFacility(id);
+    } catch {
+      setError('Could not switch facility');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-slate-500" title={error ?? 'Switch facility'}>
+      <Building2 className="h-4 w-4 shrink-0" aria-hidden />
+      <select
+        aria-label="Switch facility"
+        value={user.facilityId}
+        disabled={busy}
+        onChange={(e) => onChange(e.target.value)}
+        className={`h-8 max-w-[11rem] rounded-lg border bg-white pl-2 pr-7 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-500 ${error ? 'border-rose-400' : 'border-slate-300'}`}
+      >
+        {facilities.map((f) => (
+          <option key={f.id} value={f.id} disabled={f.status !== 'ACTIVE'}>
+            {f.name}{f.status !== 'ACTIVE' ? ` (${f.status.toLowerCase()})` : ''}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+};
+
 export const Navbar: React.FC = () => {
   const { user, facility, logout } = useAuth();
   const { language, setLanguage, t } = useLanguage();
-  const role = user ? ROLE_STYLE[user.role] : null;
+  const role = user && user.role !== 'SUPER_ADMIN' ? ROLE_STYLE[user.role] : null;
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur no-print">
@@ -44,6 +82,7 @@ export const Navbar: React.FC = () => {
 
         <div className="flex items-center gap-3 sm:gap-4">
           <Clock />
+          <FacilitySwitcher />
           <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="Language">
             {(['en', 'hi', 'mr'] as Language[]).map((lang) => (
               <button
@@ -65,7 +104,7 @@ export const Navbar: React.FC = () => {
                 <p className="text-sm font-medium text-slate-900">{user.username}</p>
                 <span className={`mt-0.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${role.className}`}>
                   {role.icon}
-                  {t(user.role)}
+                  {user.role === 'SUPER_ADMIN' ? 'Super Admin' : t(user.role)}
                 </span>
               </div>
               <button

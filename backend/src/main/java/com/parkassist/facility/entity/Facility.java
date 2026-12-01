@@ -87,6 +87,8 @@ public class Facility {
     private String description;
 
     @org.hibernate.annotations.UpdateTimestamp
+    // The default lets the column be added to tables that already hold facilities.
+    @org.hibernate.annotations.ColumnDefault("CURRENT_TIMESTAMP")
     @Column(name = "updated_at")
     private Instant updatedAt;
 
