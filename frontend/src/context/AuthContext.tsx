@@ -1,114 +1,163 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import type { UserRole, Facility } from '../types';
+import type { UserRole, Facility, LoginResponse, MyFacility } from '../types';
 import { authApi } from '../api/authApi';
 import { facilityApi } from '../api/facilityApi';
+import { SESSION_KEYS, clearSession, storeTokens } from '../api/client';
+import { tr } from '../i18n';
 
 export interface UserSession {
   userId: string;
   username: string;
   role: UserRole;
   facilityId: string;
+  name?: string | null;
 }
 
 interface AuthContextType {
   token: string | null;
   user: UserSession | null;
   facility: Facility | null;
+  /** Facilities this administrator may manage (more than one enables the switcher). */
+  facilities: MyFacility[];
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (token: string, userId: string, role: UserRole, facilityId: string, username: string) => Promise<void>;
+  /** One-time message shown on the sign-in page, e.g. why the session ended. */
+  notice: string | null;
+  clearNotice: () => void;
+  login: (token: string, userId: string, role: UserRole, facilityId: string, username: string, refreshToken?: string | null) => Promise<void>;
+  establish: (response: LoginResponse, username: string) => Promise<void>;
+  switchFacility: (facilityId: string) => Promise<void>;
   logout: () => void;
   refreshFacility: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('parkassist_jwt'));
-  const [user, setUser] = useState<UserSession | null>(() => {
-    const saved = localStorage.getItem('parkassist_user');
-    return saved ? JSON.parse(saved) : null;
-  });
-  const [facility, setFacility] = useState<Facility | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+const readUser = (): UserSession | null => {
+  try {
+    const saved = localStorage.getItem(SESSION_KEYS.user);
+    return saved ? (JSON.parse(saved) as UserSession) : null;
+  } catch {
+    return null;
+  }
+};
 
-  const fetchFacilityData = useCallback(async () => {
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem(SESSION_KEYS.token));
+  const [user, setUser] = useState<UserSession | null>(readUser);
+  const [facility, setFacility] = useState<Facility | null>(null);
+  const [facilities, setFacilities] = useState<MyFacility[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [notice, setNotice] = useState<string | null>(() => localStorage.getItem(SESSION_KEYS.notice));
+
+  const clearNotice = useCallback(() => {
+    localStorage.removeItem(SESSION_KEYS.notice);
+    setNotice(null);
+  }, []);
+
+  const loadContext = useCallback(async (role: UserRole) => {
     try {
-      const fac = await facilityApi.getMyFacility();
-      setFacility(fac);
+      setFacility(await facilityApi.getMyFacility());
     } catch (err) {
       console.error('Failed to load current facility info', err);
     }
+    if (role === 'ADMIN') {
+      authApi.myFacilities().then(setFacilities).catch(() => setFacilities([]));
+    } else {
+      setFacilities([]);
+    }
   }, []);
+
+  const saveUser = (session: UserSession) => {
+    localStorage.setItem(SESSION_KEYS.user, JSON.stringify(session));
+    setUser(session);
+  };
 
   useEffect(() => {
     const initAuth = async () => {
-      const savedToken = localStorage.getItem('parkassist_jwt');
-      if (savedToken) {
+      if (localStorage.getItem(SESSION_KEYS.token)) {
         try {
-          const authUser = await authApi.getCurrentUser();
-          const currentUser = user || {
-            userId: authUser.userId,
-            role: authUser.role,
-            facilityId: authUser.facilityId,
-            username: 'User',
+          const me = await authApi.getCurrentUser();
+          const saved = readUser();
+          const session: UserSession = {
+            userId: me.id,
+            role: me.role,
+            facilityId: me.facilityId ?? '',
+            username: me.username ?? saved?.username ?? 'User',
+            name: me.name,
           };
-          setUser(currentUser);
-          localStorage.setItem('parkassist_user', JSON.stringify(currentUser));
-          await fetchFacilityData();
+          saveUser(session);
+          setToken(localStorage.getItem(SESSION_KEYS.token));
+          await loadContext(session.role);
         } catch {
-          localStorage.removeItem('parkassist_jwt');
-          localStorage.removeItem('parkassist_user');
+          clearSession();
           setToken(null);
           setUser(null);
         }
       }
       setIsLoading(false);
     };
-
     initAuth();
-  }, [fetchFacilityData]);
+  }, [loadContext]);
 
-  const login = async (
-    newToken: string,
-    userId: string,
-    role: UserRole,
-    facilityId: string,
-    username: string
+  const login = useCallback(async (
+    newToken: string, userId: string, role: UserRole, facilityId: string, username: string, refreshToken?: string | null,
   ) => {
-    localStorage.setItem('parkassist_jwt', newToken);
-    const session: UserSession = { userId, username, role, facilityId };
-    localStorage.setItem('parkassist_user', JSON.stringify(session));
+    storeTokens(newToken, refreshToken);
+    clearNotice();
     setToken(newToken);
-    setUser(session);
-    await fetchFacilityData();
-  };
+    saveUser({ userId, username, role, facilityId });
+    await loadContext(role);
+  }, [clearNotice, loadContext]);
 
-  const logout = () => {
-    localStorage.removeItem('parkassist_jwt');
-    localStorage.removeItem('parkassist_user');
+  const establish = useCallback(async (response: LoginResponse, username: string) => {
+    if (!response.token || !response.user) throw new Error(tr('Sign-in did not complete.'));
+    storeTokens(response.token, response.refreshToken);
+    clearNotice();
+    setToken(response.token);
+    saveUser({
+      userId: response.user.id,
+      role: response.user.role,
+      facilityId: response.user.facilityId ?? '',
+      username: response.user.username ?? username,
+      name: response.user.name,
+    });
+    await loadContext(response.user.role);
+  }, [clearNotice, loadContext]);
+
+  const switchFacility = useCallback(async (facilityId: string) => {
+    const response = await authApi.switchFacility(facilityId);
+    if (!response.token || !response.user) throw new Error(tr('Could not switch facility.'));
+    storeTokens(response.token, response.refreshToken);
+    setToken(response.token);
+    setUser((current) => {
+      const next = { ...(current as UserSession), facilityId: response.user!.facilityId ?? '' };
+      localStorage.setItem(SESSION_KEYS.user, JSON.stringify(next));
+      return next;
+    });
+    await loadContext(response.user.role);
+  }, [loadContext]);
+
+  const logout = useCallback(() => {
+    // Revoke the refresh tokens on the server; the local session is cleared either way.
+    const current = localStorage.getItem(SESSION_KEYS.token);
+    if (current) authApi.logout(current).catch(() => undefined);
+    clearSession();
     setToken(null);
     setUser(null);
     setFacility(null);
-  };
+    setFacilities([]);
+  }, []);
 
-  const refreshFacility = async () => {
-    if (token) {
-      await fetchFacilityData();
-    }
-  };
+  const refreshFacility = useCallback(async () => {
+    if (token && user) await loadContext(user.role);
+  }, [token, user, loadContext]);
 
   return (
     <AuthContext.Provider
       value={{
-        token,
-        user,
-        facility,
-        isAuthenticated: !!token && !!user,
-        isLoading,
-        login,
-        logout,
-        refreshFacility,
+        token, user, facility, facilities, isAuthenticated: !!token && !!user, isLoading, notice, clearNotice,
+        login, establish, switchFacility, logout, refreshFacility,
       }}
     >
       {children}
@@ -119,7 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 export const useAuth = (): AuthContextType => {
   const context = useContext(AuthContext);
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+    throw new Error(tr('useAuth must be used within an AuthProvider'));
   }
   return context;
 };

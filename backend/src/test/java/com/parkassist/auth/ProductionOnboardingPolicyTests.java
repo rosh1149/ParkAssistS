@@ -73,6 +73,15 @@ class ProductionOnboardingPolicyTests {
     @Mock
     private PasswordEncoder passwordEncoder;
 
+    @Mock
+    private com.parkassist.platform.repository.FacilityAdminAssignmentRepository assignmentRepository;
+
+    @Mock
+    private com.parkassist.platform.repository.FacilityRegistrationRequestRepository requestRepository;
+
+    @Mock
+    private com.parkassist.platform.repository.PlatformSettingsRepository settingsRepository;
+
     private OnboardingService onboardingService;
     private Facility facility;
     private MockMvc mockMvc;
@@ -81,18 +90,25 @@ class ProductionOnboardingPolicyTests {
     void setUp() {
         SecurityContextHolder.clearContext();
         facility = new Facility("First Facility", FacilityType.PRIVATE, "123 Main Street", 120);
-        InvitationService invitationService = new InvitationService(invitationRepository, facilityRepository);
+        com.parkassist.platform.service.PlatformAuditService auditService = org.mockito.Mockito.mock(com.parkassist.platform.service.PlatformAuditService.class);
+        InvitationService invitationService = new InvitationService(invitationRepository, facilityRepository,
+                settingsRepository, auditService);
+        com.parkassist.facility.service.FacilityProvisioningService provisioning = new com.parkassist.facility.service.FacilityProvisioningService(
+                facilityRepository, userRepository, assignmentRepository, requestRepository);
         when(bootstrapStateRepository.findSingletonForUpdate())
                 .thenReturn(Optional.of(new AdminBootstrapState(AdminBootstrapState.SINGLETON_ID, null)));
         MockEnvironment testEnvironment = new MockEnvironment();
         testEnvironment.setActiveProfiles("test");
         onboardingService = new OnboardingService(
                 facilityRepository,
-                userRepository,
                 passwordEncoder,
                 invitationService,
                 bootstrapStateRepository,
-                new AdminBootstrapOperationLock());
+                new AdminBootstrapOperationLock(),
+                provisioning,
+                requestRepository,
+                settingsRepository,
+                auditService);
         AuthController authController = new AuthController(
                 org.mockito.Mockito.mock(AuthenticationService.class),
                 onboardingService,
@@ -100,7 +116,7 @@ class ProductionOnboardingPolicyTests {
                 org.mockito.Mockito.mock(RefreshTokenService.class),
                 org.mockito.Mockito.mock(PasswordResetService.class),
                 org.mockito.Mockito.mock(MfaService.class),
-                invitationService,
+                org.mockito.Mockito.mock(com.parkassist.auth.service.AccountService.class),
                 userRepository,
                 false,
                 testEnvironment
@@ -145,7 +161,7 @@ class ProductionOnboardingPolicyTests {
     @Test
     void productionOnboardingRejectsSubsequentUnauthorizedAdminRegistration() throws Exception {
         when(facilityRepository.count()).thenReturn(1L);
-        when(invitationRepository.findByCode("PARKASSIST-INVITE-2026")).thenReturn(Optional.empty());
+        when(invitationRepository.findByCodeForUpdate("PARKASSIST-INVITE-2026")).thenReturn(Optional.empty());
 
         mockMvc.perform(post("/auth/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -157,7 +173,7 @@ class ProductionOnboardingPolicyTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(requestJson("second-admin", "PARKASSIST-INVITE-2026")))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+                .andExpect(jsonPath("$.code").value("INVITATION_INVALID"));
 
         verify(facilityRepository, never()).save(any(Facility.class));
         verify(userRepository, never()).saveAndFlush(any(User.class));
@@ -168,7 +184,9 @@ class ProductionOnboardingPolicyTests {
         when(facilityRepository.count()).thenReturn(1L);
         Invitation invitation = new Invitation(
                 "INV-ONE-TIME", null, UserRole.ADMIN, "existing-admin", Instant.now().plusSeconds(3600));
-        when(invitationRepository.findByCode("INV-ONE-TIME")).thenReturn(Optional.of(invitation));
+        // A pre-approved invitation creates the facility immediately; it may be used only once.
+        invitation.configure(1, false, null, null);
+        when(invitationRepository.findByCodeForUpdate("INV-ONE-TIME")).thenReturn(Optional.of(invitation));
         when(facilityRepository.save(any(Facility.class))).thenReturn(facility);
         when(userRepository.saveAndFlush(any(User.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));

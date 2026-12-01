@@ -36,7 +36,45 @@ Tests use `PARKASSIST_TEST_DB_URL`, which defaults to the separate local `parkas
 
 The `dev` profile creates the login page's demo facility and any missing demo accounts at startup. Existing accounts are never modified. Do not activate this profile in production.
 
-For an existing PostgreSQL database, apply `src/main/resources/db/migration/V20261130_01__users_mfa_enabled_default_false.sql` once. For the controlled one-time administrator recovery flow, also review and apply `src/main/resources/db/migration/V20261130_02__admin_bootstrap_recovery.sql`. The latter creates bootstrap state and allows a system-attributed audit row only for `ADMIN_BOOTSTRAPPED`; it does not delete or update existing facilities, users, parking data, or passwords. The project does not run SQL migrations automatically.
+### Database migrations (automatic)
+
+The SQL files in `src/main/resources/db/migration` (`V<version>__<name>.sql`) are applied automatically at startup, after Hibernate's `update` and before the web server accepts requests. Each one runs once, in its own transaction, under a PostgreSQL advisory lock so two instances cannot run them together. Applied versions and checksums are recorded in `parkassist_schema_history`. If a migration fails, its transaction rolls back and the backend refuses to start; nothing is half-applied.
+
+The migrations only add tables, nullable columns, indexes and widened CHECK constraints, and backfill new columns. They never drop, truncate or delete rows, and never change passwords. Back up the database before upgrading anyway. Set `app.schema.migrations.enabled=false` only if your DBA applies the files by hand (they are idempotent and can be run with `psql -f`).
+
+Because Hibernate `update` cannot widen existing enum CHECK constraints, the backend also widens them at startup when new values such as `BANK_TRANSFER` or `SUPER_ADMIN` are missing. This changes no data. Set `app.schema.sync-enum-checks=false` to disable it.
+
+Optional: `PARKASSIST_DATA_KEY` (base64 of 32 random bytes) encrypts stored bank account numbers. Without it, a key is derived from `PARKASSIST_JWT_SECRET`, so set a dedicated data key **before** you ever rotate the JWT secret, or re-enter the bank account afterwards.
+
+### Sample data for demonstrations
+
+The opt-in `demo-data` profile adds about 90 days of realistic history (sessions, payments by method, a few verified bank transfers and admin override exits) plus vehicles currently parked and two transfers awaiting verification:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'dev,demo-data'          # 'dev' also creates the demo accounts
+$env:PARKASSIST_DEMO_FACILITY_ID = '<facility uuid>'   # required only if the database has more than one facility
+.\mvnw.cmd spring-boot:run
+```
+
+It is additive and conservative. It reuses existing areas, pricing and features, and creates a sample layout only when the facility has none. Live vehicles only take slots that are currently free. Seeded tickets start with `DM-`, and a second run does nothing. It never writes payment/bank settings. Remove `demo-data` from the profiles afterwards. Optional: `PARKASSIST_DEMO_DAYS` (default 90) and `PARKASSIST_DEMO_TIMEZONE` (default `Asia/Kolkata`).
+
+## Super Admin (platform administration)
+
+A separate `SUPER_ADMIN` role manages all facilities from `/super-admin/login` (frontend). It is not tied to any facility and cannot sign in through the facility login; facility accounts cannot sign in through the Super Admin login.
+
+The account is created **once** from environment variables at startup:
+
+```powershell
+$env:PARKASSIST_SUPER_ADMIN_USERNAME = 'platform.owner'
+$env:PARKASSIST_SUPER_ADMIN_PASSWORD = '<12+ chars: upper, lower, digit, symbol>'
+$env:PARKASSIST_SUPER_ADMIN_NAME     = 'Platform Owner'     # optional
+```
+
+On the first start with these set, the account is created, the time is stored in `platform_settings`, and the log says so without the password. Every later start does nothing (even if the variables change), so remove `PARKASSIST_SUPER_ADMIN_PASSWORD` from the environment afterwards. If the username is already taken by another account, or the password is too weak, nothing is created and the log explains why. Change the password later from the Super Admin "My account" page.
+
+Existing data is preserved on upgrade: existing facilities get a code (`FAC-00001`, ...), status `ACTIVE` and source `LEGACY`, and each existing `ADMIN` keeps its login and password and is assigned to its existing facility.
+
+Main API groups (all require `SUPER_ADMIN`): `/platform/overview`, `/platform/facilities`, `/platform/registrations`, `/platform/invitations`, `/platform/admins`, `/platform/analytics`, `/platform/audit-logs`, `/platform/settings`. Public, unauthenticated: `GET /public/facilities?q=` (active facilities with live free spaces). Facility administrators assigned to several facilities use `GET /auth/facilities` and `POST /auth/switch-facility`. See `Docs/super-admin.md`.
 
 ## First use
 
@@ -45,7 +83,7 @@ For an existing PostgreSQL database, apply `src/main/resources/db/migration/V202
 3. Send `Authorization: Bearer <token>` to protected endpoints.
 4. `/auth/me` returns the authenticated user and facility identity.
 
-After initial setup, onboarding requires an authenticated administrator or a valid, unused invitation created by an administrator. No shared default invitation code is accepted.
+Initial setup (`POST /auth/onboarding` without a code) is only possible while the database has no facility and no Super Admin. After that, self-registration needs an invitation code issued by the Super Admin; the registration waits in the Super Admin's queue (no facility or account exists until it is approved) unless the invitation was created as pre-approved. No shared default invitation code is accepted.
 
 If existing facilities have no administrator, recovery can create one for an explicitly supplied existing `facilityId` without creating a facility:
 

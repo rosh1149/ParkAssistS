@@ -1,4 +1,4 @@
-BEGIN;
+-- One-time administrator recovery support. Idempotent: safe to re-run.
 
 CREATE TABLE IF NOT EXISTS admin_bootstrap_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -13,6 +13,7 @@ ON CONFLICT (id) DO NOTHING;
 ALTER TABLE audit_logs
     ALTER COLUMN staff_id DROP NOT NULL;
 
+ALTER TABLE audit_logs DROP CONSTRAINT IF EXISTS ck_audit_logs_bootstrap_actor;
 ALTER TABLE audit_logs
     ADD CONSTRAINT ck_audit_logs_bootstrap_actor
     CHECK (
@@ -20,5 +21,3 @@ ALTER TABLE audit_logs
         OR
         (action_type <> 'ADMIN_BOOTSTRAPPED' AND staff_id IS NOT NULL)
     );
-
-COMMIT;

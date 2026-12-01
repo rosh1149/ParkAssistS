@@ -1,24 +1,75 @@
 package com.parkassist.realtime.config;
 
 import com.parkassist.realtime.handler.LiveAvailabilityWebSocketHandler;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
+import org.springframework.web.socket.server.HandshakeInterceptor;
 
+import java.util.Arrays;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Live availability socket. Browsers cannot set an Authorization header on a WebSocket, so the access token is
+ * passed as the {@code token} query parameter and validated during the handshake. Each connection only
+ * receives events for the facility in its token.
+ */
 @Configuration
 @EnableWebSocket
 public class WebSocketConfig implements WebSocketConfigurer {
+    public static final String FACILITY_ATTRIBUTE = "facilityId";
 
     private final LiveAvailabilityWebSocketHandler handler;
+    private final JwtDecoder jwtDecoder;
+    private final String[] allowedOrigins;
 
-    public WebSocketConfig(LiveAvailabilityWebSocketHandler handler) {
+    public WebSocketConfig(LiveAvailabilityWebSocketHandler handler, JwtDecoder jwtDecoder,
+                           @Value("${app.cors.allowed-origins:http://localhost:5173}") String allowedOrigins) {
         this.handler = handler;
+        this.jwtDecoder = jwtDecoder;
+        this.allowedOrigins = Arrays.stream(allowedOrigins.split(",")).map(String::trim).filter(o -> !o.isEmpty()).toArray(String[]::new);
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(handler, "/ws/live", "/ws/availability")
-                .setAllowedOriginPatterns("*");
+                .addInterceptors(new TokenHandshakeInterceptor())
+                .setAllowedOrigins(allowedOrigins);
+    }
+
+    private final class TokenHandshakeInterceptor implements HandshakeInterceptor {
+        @Override
+        public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler,
+                                       Map<String, Object> attributes) {
+            if (!(request instanceof ServletServerHttpRequest servletRequest)) return false;
+            String token = servletRequest.getServletRequest().getParameter("token");
+            if (token == null || token.isBlank()) {
+                response.setStatusCode(org.springframework.http.HttpStatus.UNAUTHORIZED);
+                return false;
+            }
+            try {
+                Jwt jwt = jwtDecoder.decode(token);
+                attributes.put(FACILITY_ATTRIBUTE, UUID.fromString(jwt.getClaimAsString("facilityId")));
+                return true;
+            } catch (JwtException | IllegalArgumentException | NullPointerException exception) {
+                response.setStatusCode(org.springframework.http.HttpStatus.UNAUTHORIZED);
+                return false;
+            }
+        }
+
+        @Override
+        public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler,
+                                   Exception exception) {
+        }
     }
 }

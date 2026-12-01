@@ -160,20 +160,20 @@ class AdminRecoveryWorkflowTests {
         assertNull(auditLog.getActorUser());
         assertFalse(auditLog.getNotes().contains(PASSWORD));
 
-        Jwt jwt = mock(Jwt.class);
-        when(jwt.getTokenValue()).thenReturn("access-token");
-        when(jwtEncoder.encode(any(JwtEncoderParameters.class))).thenReturn(jwt);
-        when(refreshTokenService.createRefreshToken(createdAdmin)).thenReturn("refresh-token");
+        com.parkassist.auth.service.FacilityAccessService accessService = mock(com.parkassist.auth.service.FacilityAccessService.class);
+        when(accessService.loginFacility(createdAdmin)).thenReturn(facility);
+        when(refreshTokenService.issue(createdAdmin, facility)).thenReturn(new com.parkassist.auth.dto.LoginResponse(
+                "access-token", "refresh-token", RefreshTokenService.identity(createdAdmin, facility)));
         when(userRepository.findByUsername("restored-admin")).thenReturn(Optional.of(createdAdmin));
 
         AuthenticationService authenticationService = new AuthenticationService(
                 userRepository,
                 passwordEncoder,
-                jwtEncoder,
                 loginRateLimiterService,
                 refreshTokenService,
                 mfaService,
-                Duration.ofMinutes(15)
+                accessService,
+                mock(com.parkassist.platform.service.PlatformAuditService.class)
         );
         var loginResponse = authenticationService.login(new LoginRequest("restored-admin", PASSWORD));
         assertEquals("access-token", loginResponse.token());

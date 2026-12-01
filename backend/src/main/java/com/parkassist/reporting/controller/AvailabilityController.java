@@ -23,9 +23,13 @@ public class AvailabilityController {
     private final ReportService reportService;
     private final ParkingAreaService areaService;
 
-    public AvailabilityController(ReportService reportService, ParkingAreaService areaService) {
+    private final com.parkassist.facility.repository.FacilityRepository facilityRepository;
+
+    public AvailabilityController(ReportService reportService, ParkingAreaService areaService,
+                                 com.parkassist.facility.repository.FacilityRepository facilityRepository) {
         this.reportService = reportService;
         this.areaService = areaService;
+        this.facilityRepository = facilityRepository;
     }
 
     @GetMapping("/availability")
@@ -39,6 +43,10 @@ public class AvailabilityController {
 
     @GetMapping("/availability/public/{facilityId}")
     public LiveAvailabilityResponse getPublicLiveAvailability(@PathVariable UUID facilityId) {
+        // Only facilities that are open to the public are discoverable.
+        if (facilityRepository.findById(facilityId).filter(com.parkassist.facility.entity.Facility::isOperational).isEmpty()) {
+            throw new com.parkassist.common.exception.ResourceNotFoundException("Facility not found");
+        }
         FacilitySummaryResponse summary = reportService.summary(facilityId);
         List<ParkingAreaResponse> areas = areaService.list(facilityId);
         return new LiveAvailabilityResponse(summary, areas, Instant.now());

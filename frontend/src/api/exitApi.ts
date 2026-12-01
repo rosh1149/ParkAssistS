@@ -1,32 +1,14 @@
 import { apiClient } from './client';
-import type {
-  ActiveSessionResponse,
-  PaymentResponse,
-  RecordPaymentRequest,
-  ExitRequest,
-  ExitResponse,
-} from '../types';
+import type { ActiveSessionResponse, ExitRequest, ExitResponse } from '../types';
 
 export const exitApi = {
-  getTicket: async (ticketNumber: string): Promise<ActiveSessionResponse> => {
-    const res = await apiClient.get<ActiveSessionResponse>(`/tickets/${encodeURIComponent(ticketNumber)}`);
-    return res.data;
-  },
+  /** Accepts a ticket number or a vehicle registration number. */
+  lookup: async (query: string): Promise<ActiveSessionResponse> =>
+    (await apiClient.get<ActiveSessionResponse>('/tickets/lookup', { params: { query } })).data,
 
-  searchByLicensePlate: async (licensePlate: string): Promise<ActiveSessionResponse> => {
-    const res = await apiClient.get<ActiveSessionResponse>('/tickets/search', {
-      params: { licensePlate },
-    });
-    return res.data;
-  },
+  completeExit: async (sessionId: string, data: ExitRequest): Promise<ExitResponse> =>
+    (await apiClient.post<ExitResponse>(`/sessions/${sessionId}/exit`, data)).data,
 
-  recordPayment: async (data: RecordPaymentRequest): Promise<PaymentResponse> => {
-    const res = await apiClient.post<PaymentResponse>('/payments', data);
-    return res.data;
-  },
-
-  completeExit: async (sessionId: string, data: ExitRequest): Promise<ExitResponse> => {
-    const res = await apiClient.post<ExitResponse>(`/sessions/${sessionId}/exit`, data);
-    return res.data;
-  },
+  overrideExit: async (sessionId: string, reason: string): Promise<ExitResponse> =>
+    (await apiClient.post<ExitResponse>(`/sessions/${sessionId}/override-exit`, { reason })).data,
 };

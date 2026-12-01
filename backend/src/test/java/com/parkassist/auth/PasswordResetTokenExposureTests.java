@@ -70,7 +70,7 @@ class PasswordResetTokenExposureTests {
                 mock(RefreshTokenService.class),
                 passwordResetService,
                 mock(MfaService.class),
-                mock(InvitationService.class),
+                mock(com.parkassist.auth.service.AccountService.class),
                 mock(UserRepository.class),
                 exposeToken,
                 environment

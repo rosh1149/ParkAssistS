@@ -10,6 +10,7 @@ import type {
   SlotStatusHistory,
   ParkingSlotStatus,
   ParkingFeature,
+  ParkingFeatureRequest,
 } from '../types';
 
 export const parkingApi = {
@@ -79,8 +80,12 @@ export const parkingApi = {
     return res.data;
   },
 
-  createFeature: async (featureName: string): Promise<ParkingFeature> => {
-    const res = await apiClient.post<ParkingFeature>('/parking-features', { featureName });
-    return res.data;
-  },
+  createFeature: async (data: ParkingFeatureRequest): Promise<ParkingFeature> =>
+    (await apiClient.post<ParkingFeature>('/parking-features', data)).data,
+
+  updateFeature: async (featureId: string, data: ParkingFeatureRequest): Promise<ParkingFeature> =>
+    (await apiClient.put<ParkingFeature>(`/parking-features/${featureId}`, data)).data,
+
+  deleteFeature: async (featureId: string): Promise<{ message: string }> =>
+    (await apiClient.delete<{ message: string }>(`/parking-features/${featureId}`)).data,
 };

@@ -45,13 +45,19 @@ public class AssignmentService {
     private final UserRepository userRepository;
     private final AuditService auditService;
     private final com.parkassist.realtime.service.LiveAvailabilityPublisher livePublisher;
+    private final com.parkassist.parking.service.ActiveVehicleGuard activeVehicleGuard;
+    private final com.parkassist.pricing.service.PricingService pricingService;
 
     public AssignmentService(ParkingAssignmentRepository assignmentRepository, ParkingAreaRepository areaRepository,
                              ParkingSlotRepository slotRepository, ParkingFeatureRepository featureRepository,
                              VehicleRepository vehicleRepository, ParkingRequirementRepository requirementRepository,
                              FacilityRepository facilityRepository, UserRepository userRepository,
                              AuditService auditService,
-                             @org.springframework.context.annotation.Lazy com.parkassist.realtime.service.LiveAvailabilityPublisher livePublisher) {
+                             @org.springframework.context.annotation.Lazy com.parkassist.realtime.service.LiveAvailabilityPublisher livePublisher,
+                             com.parkassist.parking.service.ActiveVehicleGuard activeVehicleGuard,
+                             com.parkassist.pricing.service.PricingService pricingService) {
+        this.activeVehicleGuard = activeVehicleGuard;
+        this.pricingService = pricingService;
         this.assignmentRepository = assignmentRepository;
         this.areaRepository = areaRepository;
         this.slotRepository = slotRepository;
@@ -81,6 +87,11 @@ public class AssignmentService {
         ParkingSlot slot = request.slotId() == null ? null : slotRepository.findByIdAndFacilityIdForUpdate(request.slotId(), facilityId)
                 .orElseThrow(() -> new ResourceNotFoundException("Parking slot not found"));
         validateSelection(facilityId, area, slot, vehicle, request);
+        activeVehicleGuard.assertCanEnter(facilityId, vehicle.getLicensePlate(), null);
+        if (pricingService.findEffectiveRule(facilityId, area.getId(), vehicle.getCategory(), vehicle.isElectric()).isEmpty()) {
+            throw new BusinessRuleException("NO_PRICING_RULE", "No pricing rule covers " + vehicle.getCategory().name().replace('_', '-').toLowerCase()
+                    + (vehicle.isElectric() ? " EV" : "") + " vehicles in " + area.getName() + ". Ask an administrator to add one before issuing tickets.");
+        }
 
         Instant now = Instant.now();
         if (slot != null) {

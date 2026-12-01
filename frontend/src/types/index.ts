@@ -1,4 +1,6 @@
-export type UserRole = 'ADMIN' | 'STAFF_ENTRY' | 'STAFF_EXIT';
+export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'STAFF_ENTRY' | 'STAFF_EXIT';
+
+export type FacilityType = 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER';
 
 export type VehicleCategory = 'TWO_WHEELER' | 'FOUR_WHEELER' | 'COMMERCIAL';
 
@@ -18,44 +20,58 @@ export type PricingModel = 'FLAT' | 'HOURLY' | 'DAILY' | 'SLAB';
 
 export type PaymentTiming = 'PAY_AT_ENTRY' | 'PAY_AT_EXIT';
 
-export type PaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'OTHER';
+export type PaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'OTHER' | 'BANK_TRANSFER';
 
-export type PaymentStatus = 'COMPLETED' | 'FAILED' | 'REFUNDED';
+export type PaymentStatus = 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED';
 
 export type AuditActionType =
-  | 'FACILITY_CREATED'
-  | 'FACILITY_UPDATED'
-  | 'PARKING_AREA_CREATED'
-  | 'PARKING_AREA_UPDATED'
-  | 'PARKING_SLOT_CREATED'
-  | 'PARKING_SLOT_UPDATED'
-  | 'PARKING_FEATURE_CREATED'
-  | 'PRICING_RULE_CREATED'
-  | 'PRICING_RULE_UPDATED'
-  | 'STAFF_CREATED'
-  | 'STAFF_UPDATED'
-  | 'ALLOCATION_REQUESTED'
-  | 'PARKING_ASSIGNED'
+  | 'ENTRY_CREATED'
+  | 'ENTRY_DENIED'
+  | 'TICKET_ISSUED'
   | 'MANUAL_OVERRIDE'
-  | 'ASSIGNMENT_EXPIRED'
-  | 'ENTRY_COMPLETED'
+  | 'STATUS_CHANGED'
   | 'PAYMENT_RECORDED'
-  | 'EXIT_COMPLETED';
+  | 'EXIT_COMPLETED'
+  | 'SLOT_BLOCKED'
+  | 'ADMIN_BOOTSTRAPPED'
+  | 'PAYMENT_PENDING'
+  | 'PAYMENT_VERIFIED'
+  | 'PAYMENT_REJECTED'
+  | 'EXIT_OVERRIDE'
+  | 'EXIT_DENIED'
+  | 'PAYMENT_CONFIG_UPDATED'
+  | 'FEATURE_CREATED'
+  | 'FEATURE_UPDATED'
+  | 'FEATURE_DELETED';
 
 // Auth Types
 export interface AuthenticatedUser {
-  userId: string;
+  id: string;
   role: UserRole;
-  facilityId: string;
+  facilityId: string | null;
+  username: string | null;
+  name: string | null;
+  facilityName: string | null;
 }
 
 export interface LoginResponse {
-  token: string;
-  user: {
-    id: string;
-    role: UserRole;
-    facilityId: string;
-  };
+  token: string | null;
+  refreshToken: string | null;
+  user: AuthenticatedUser | null;
+  mfaRequired: boolean;
+  mfaToken: string | null;
+  captchaRequired: boolean;
+  captchaChallenge: { challengeId: string; question: string } | null;
+}
+
+export interface MyFacility {
+  id: string;
+  code: string | null;
+  name: string;
+  city: string | null;
+  status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  home: boolean;
+  current: boolean;
 }
 
 export interface OnboardingRequest {
@@ -63,16 +79,30 @@ export interface OnboardingRequest {
   facilityType: 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER';
   address: string;
   holdTimeoutSeconds?: number;
+  city?: string | null;
+  state?: string | null;
+  postalCode?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  totalCapacity?: number | null;
+  floors?: number | null;
+  operatingHours?: string | null;
+  description?: string | null;
   adminName: string;
   username: string;
   password: string;
+  confirmPassword?: string;
+  invitationCode?: string;
 }
 
 export interface OnboardingResponse {
-  facilityId: string;
-  adminUserId: string;
+  facilityId: string | null;
+  adminUserId: string | null;
   facilityName: string;
   username: string;
+  status: 'ACTIVE' | 'PENDING_APPROVAL' | string;
+  requestId: string | null;
+  message: string | null;
 }
 
 export interface StaffMember {
@@ -198,9 +228,67 @@ export interface SlotStatusHistory {
   changedAt: string;
 }
 
+export type FeatureCategory =
+  | 'EV_CHARGING'
+  | 'ACCESSIBLE_PARKING'
+  | 'COVERED_PARKING'
+  | 'SECURITY_CAMERA'
+  | 'ELEVATOR'
+  | 'RESTROOM'
+  | 'CAR_WASH'
+  | 'VALET'
+  | 'OTHER';
+
+export type FeatureStatus = 'ACTIVE' | 'MAINTENANCE' | 'INACTIVE';
+
+export type FeatureLocationStatus = 'AVAILABLE' | 'IN_USE' | 'OUT_OF_SERVICE';
+
+export type AttributeValue = string | number | boolean;
+
+export interface FeatureLocation {
+  id: string;
+  identifier: string | null;
+  areaId: string | null;
+  areaName: string | null;
+  floorLevel: string | null;
+  zone: string | null;
+  slotReference: string | null;
+  description: string | null;
+  status: FeatureLocationStatus;
+  attributes: Record<string, AttributeValue>;
+  position: string;
+}
+
 export interface ParkingFeature {
   id: string;
   featureName: string;
+  category: FeatureCategory;
+  description: string | null;
+  status: FeatureStatus;
+  attributes: Record<string, AttributeValue>;
+  locations: FeatureLocation[];
+  availableLocations: number;
+  updatedAt: string | null;
+}
+
+export interface FeatureLocationRequest {
+  identifier?: string | null;
+  areaId?: string | null;
+  floorLevel?: string | null;
+  zone?: string | null;
+  slotReference?: string | null;
+  description?: string | null;
+  status?: FeatureLocationStatus;
+  attributes?: Record<string, AttributeValue>;
+}
+
+export interface ParkingFeatureRequest {
+  featureName: string;
+  category: FeatureCategory;
+  description?: string | null;
+  status: FeatureStatus;
+  attributes?: Record<string, AttributeValue>;
+  locations: FeatureLocationRequest[];
 }
 
 // Pricing Types
@@ -244,7 +332,7 @@ export interface Vehicle {
 export interface CreateVehicleRequest {
   vehicleCategory: VehicleCategory;
   electric: boolean;
-  licensePlate?: string;
+  licensePlate: string;
 }
 
 export interface AllocationCandidate {
@@ -302,9 +390,18 @@ export interface EntryResponse {
   areaId: string;
   slotId: string | null;
   ticket: Ticket;
-  paymentTiming?: PaymentTiming | null;
-  entryFee?: number | null;
-  payment?: PaymentResponse | null;
+  paymentTiming: PaymentTiming;
+  entryFee: number | null;
+  payment: PaymentResponse | null;
+  facilityName: string;
+  areaName: string;
+  slotNumber: string | null;
+  licensePlate: string;
+  vehicleCategory: VehicleCategory;
+  electric: boolean;
+  tariff: string;
+  requestedFeature: string | null;
+  featureLocations: string[];
 }
 
 // Exit & Payment Types
@@ -314,15 +411,27 @@ export interface ActiveSessionResponse {
   licensePlate: string | null;
   entryTime: string;
   calculatedCharge: number;
-  paymentTiming?: PaymentTiming | null;
-  paymentId?: string | null;
-  paymentStatus?: PaymentStatus | null;
-  paymentMethod?: PaymentMethod | null;
-  paidAmount?: number | null;
-  balanceDue?: number | null;
-  refundDue?: number | null;
-  estimatedDurationMinutes?: number | null;
-  actualDurationMinutes?: number | null;
+  paymentTiming: PaymentTiming;
+  paymentId: string | null;
+  paymentStatus: PaymentStatus | null;
+  paymentMethod: PaymentMethod | null;
+  paidAmount: number;
+  balanceDue: number;
+  refundDue: number;
+  estimatedDurationMinutes: number | null;
+  actualDurationMinutes: number;
+  status: ParkingSessionStatus;
+  vehicleCategory: VehicleCategory;
+  electric: boolean;
+  areaName: string;
+  slotNumber: string | null;
+  serverTime: string;
+  pendingAmount: number;
+  outstandingAmount: number;
+  exitAllowed: boolean;
+  exitBlockedReason: string | null;
+  tariff: string;
+  payments: PaymentResponse[];
 }
 
 export interface PaymentResponse {
@@ -332,11 +441,19 @@ export interface PaymentResponse {
   paymentStatus: PaymentStatus;
   paymentMethod: PaymentMethod;
   paymentTime: string;
+  transactionReference: string | null;
+  recordedBy: string | null;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  verificationNote: string | null;
+  ticketNumber: string | null;
+  licensePlate: string | null;
 }
 
 export interface RecordPaymentRequest {
   sessionId: string;
   paymentMethod: PaymentMethod;
+  transactionReference?: string | null;
 }
 
 export interface ExitRequest {
@@ -349,8 +466,14 @@ export interface ExitResponse {
   status: ParkingSessionStatus;
   exitTime: string;
   amountPaid: number;
-  refundAmount?: number | null;
-  totalActualCharge?: number | null;
+  refundAmount: number;
+  totalActualCharge: number;
+  ticketNumber: string;
+  licensePlate: string;
+  entryTime: string;
+  durationMinutes: number;
+  waivedAmount: number;
+  overridden: boolean;
 }
 
 // Reporting & Audit Types
@@ -397,3 +520,140 @@ export interface ApiError {
 }
 
 
+
+// Payment configuration
+export interface PaymentSetting {
+  method: PaymentMethod;
+  enabled: boolean;
+  configured: boolean;
+  displayLabel: string;
+  instructions: string | null;
+  accountHolderName: string | null;
+  accountNumber: string | null;
+  accountNumberMasked: string | null;
+  accountNumberUnreadable: boolean;
+  bankName: string | null;
+  ifscCode: string | null;
+  branchName: string | null;
+  upiId: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface PaymentSettingRequest {
+  enabled: boolean;
+  displayLabel?: string | null;
+  instructions?: string | null;
+  accountHolderName?: string | null;
+  accountNumber?: string | null;
+  bankName?: string | null;
+  ifscCode?: string | null;
+  branchName?: string | null;
+  upiId?: string | null;
+}
+
+export interface PayeeDetails {
+  accountHolderName: string | null;
+  bankName: string | null;
+  accountNumber: string | null;
+  ifscCode: string | null;
+  branchName: string | null;
+  upiId: string | null;
+}
+
+export interface AvailablePaymentMethod {
+  method: PaymentMethod;
+  label: string;
+  instructions: string | null;
+  requiresVerification: boolean;
+  payee: PayeeDetails | null;
+}
+
+// Analytics
+export type Granularity = 'AUTO' | 'DAY' | 'WEEK' | 'MONTH';
+
+export interface AnalyticsKpis {
+  grossRevenue: number;
+  refunds: number;
+  netRevenue: number;
+  transactions: number;
+  entries: number;
+  exits: number;
+  averageDurationMinutes: number;
+  averageRevenuePerExit: number;
+  activeNow: number;
+  capacity: number;
+  occupiedNow: number;
+  occupancyNowPercent: number;
+  pendingVerificationAmount: number;
+  pendingVerificationCount: number;
+  waivedAmount: number;
+  overrideExits: number;
+  peakHour: number | null;
+  previousNetRevenue: number;
+  previousEntries: number;
+}
+
+export interface AnalyticsResponse {
+  filters: {
+    from: string;
+    to: string;
+    timezone: string;
+    granularity: Exclude<Granularity, 'AUTO'>;
+    vehicleCategory: VehicleCategory | null;
+    areaId: string | null;
+    paymentMethod: PaymentMethod | null;
+  };
+  kpis: AnalyticsKpis;
+  series: { bucketStart: string; label: string; revenue: number; transactions: number; entries: number; exits: number }[];
+  occupancyByArea: { areaId: string; areaName: string; capacity: number; occupied: number; held: number; blocked: number; available: number; utilization: number; status: ParkingAreaStatus }[];
+  categoryMix: { category: VehicleCategory; entries: number; revenue: number }[];
+  paymentMix: { method: PaymentMethod; count: number; amount: number }[];
+  hourly: { hour: number; entries: number; exits: number; averageOccupancy: number }[];
+  heatmap: { dayOfWeek: number; hour: number; entries: number }[];
+  areaPerformance: { areaId: string; areaName: string; sessions: number; revenue: number; averageDurationMinutes: number; utilizationNow: number }[];
+  durationDistribution: { label: string; sessions: number }[];
+  generatedAt: string;
+}
+
+export interface AnalyticsQuery {
+  from: string;
+  to: string;
+  tz: string;
+  granularity: Granularity;
+  vehicleCategory?: VehicleCategory | '';
+  areaId?: string;
+  paymentMethod?: PaymentMethod | '';
+}
+
+export interface SessionReportRow {
+  sessionId: string;
+  ticketNumber: string;
+  licensePlate: string | null;
+  vehicleCategory: VehicleCategory;
+  electric: boolean;
+  areaName: string;
+  slotNumber: string | null;
+  entryTime: string;
+  exitTime: string | null;
+  durationMinutes: number;
+  status: ParkingSessionStatus;
+  charge: number | null;
+  paid: number;
+  waived: number | null;
+  paymentMethods: string;
+  overridden: boolean;
+}
+
+export interface SessionReportResponse {
+  items: SessionReportRow[];
+  total: number;
+  page: number;
+  size: number;
+}
+
+export interface LiveAvailabilityResponse {
+  facilitySummary: FacilitySummaryResponse;
+  areas: ParkingArea[];
+  timestamp: string;
+}

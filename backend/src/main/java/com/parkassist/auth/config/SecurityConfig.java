@@ -1,6 +1,13 @@
 package com.parkassist.auth.config;
 
+import com.parkassist.auth.service.AccessRevokedException;
+import com.parkassist.auth.service.FacilityAccessService;
 import com.parkassist.common.api.ErrorResponse;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,34 +36,53 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
-        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
-        converter.setJwtGrantedAuthoritiesConverter(jwt -> {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
+                                            FacilityAccessService facilityAccessService) throws Exception {
+        JwtAuthenticationConverter roles = new JwtAuthenticationConverter();
+        roles.setJwtGrantedAuthoritiesConverter(jwt -> {
             String role = jwt.getClaimAsString("role");
             return role == null ? List.of() : List.of(new SimpleGrantedAuthority("ROLE_" + role));
         });
-
+        // Every request re-checks the token against current account, assignment and facility state.
+        Converter<Jwt, AbstractAuthenticationToken> converter = jwt -> {
+            facilityAccessService.verifyRequest(jwt);
+            return roles.convert(jwt);
+        };
+        AuthenticationEntryPoint entryPoint = (request, response, exception) -> {
+            String code = "UNAUTHORIZED";
+            String message = "Authentication is required.";
+            if (exception instanceof AccessRevokedException revoked) {
+                code = revoked.getCode();
+                message = revoked.getMessage();
+            } else if (exception instanceof InvalidBearerTokenException) {
+                code = "SESSION_EXPIRED";
+                message = "Your session has expired. Please sign in again.";
+            }
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            response.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
+            objectMapper.writeValue(response.getOutputStream(), new ErrorResponse(
+                    Instant.now(), HttpStatus.UNAUTHORIZED.value(), code, message));
+        };
         return http
                 .csrf(csrf -> csrf.disable())
-            .cors(Customizer.withDefaults())
+                .cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers(HttpMethod.POST, "/auth/onboarding", "/auth/login", "/auth/refresh",
+                        .requestMatchers(HttpMethod.POST, "/auth/onboarding", "/auth/login", "/auth/super-admin/login", "/auth/refresh",
                                 "/auth/password-reset/request", "/auth/password-reset/confirm", "/auth/mfa/verify",
                                 "/auth/admin-recovery").permitAll()
                         .requestMatchers(HttpMethod.GET, "/auth/onboarding/status").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/ws/**").permitAll()
-                        .requestMatchers("/availability/public/**").permitAll()
+                        .requestMatchers("/availability/public/**", "/public/**").permitAll()
+                        // Platform administration is for Super Admins only (also enforced on every controller method).
+                        .requestMatchers("/platform/**").hasRole("SUPER_ADMIN")
                         .anyRequest().authenticated())
-                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.jwtAuthenticationConverter(converter)))
+                .oauth2ResourceServer(resourceServer -> resourceServer
+                        .authenticationEntryPoint(entryPoint)
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(converter)))
                 .exceptionHandling(exceptions -> exceptions
-                        .authenticationEntryPoint((request, response, exception) -> {
-                            response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                            response.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
-                            objectMapper.writeValue(response.getOutputStream(), new ErrorResponse(
-                                    Instant.now(), HttpStatus.UNAUTHORIZED.value(), "UNAUTHORIZED", "Authentication is required."));
-                        })
+                        .authenticationEntryPoint(entryPoint)
                         .accessDeniedHandler((request, response, exception) -> {
                             response.setStatus(HttpStatus.FORBIDDEN.value());
                             response.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);

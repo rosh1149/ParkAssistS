@@ -146,7 +146,10 @@ public class ParkingAreaService {
         }
         slotRepository.deleteAll(slots);
 
-        // 4. Delete area
+        // 4. Keep feature locations but detach them from the area being removed
+        featureRepository.detachLocationsFromArea(areaId);
+
+        // 5. Delete area
         areaRepository.delete(area);
         livePublisher.publishAvailabilitySnapshot(facilityId);
     }

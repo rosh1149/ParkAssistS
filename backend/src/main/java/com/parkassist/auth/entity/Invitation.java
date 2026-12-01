@@ -52,6 +52,35 @@ public class Invitation {
     @Column(name = "used_by")
     private String usedBy;
 
+    /** Maximum registrations this code may start. Legacy single-use codes are backfilled to 1. */
+    @Column(name = "max_uses")
+    private Integer maxUses = 1;
+
+    @Column(name = "use_count")
+    private Integer useCount = 0;
+
+    /** False once revoked. Null on legacy rows (treated as active). */
+    @Column(name = "is_active")
+    private Boolean active = true;
+
+    @Column(name = "revoked_at")
+    private Instant revokedAt;
+
+    @Column(name = "revoked_by", length = 100)
+    private String revokedBy;
+
+    /** When true, registrations with this code wait for Super Admin approval before anything is created. */
+    @Column(name = "requires_approval")
+    private Boolean requiresApproval = true;
+
+    /** Organisation or facility the code was issued for (informational, shown on review). */
+    @Column(name = "intended_for", length = 150)
+    private String intendedFor;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "created_by_user_id")
+    private User createdByUser;
+
     protected Invitation() {
     }
 
@@ -78,11 +107,42 @@ public class Invitation {
     }
 
     public boolean isUsed() {
-        return usedAt != null;
+        return getUseCount() >= getMaxUses();
+    }
+
+    public boolean isActive() {
+        return active == null || active;
+    }
+
+    public int getMaxUses() { return maxUses == null ? 1 : maxUses; }
+    public int getUseCount() { return useCount == null ? (usedAt != null ? 1 : 0) : useCount; }
+    public Instant getRevokedAt() { return revokedAt; }
+    public String getRevokedBy() { return revokedBy; }
+    public boolean isRequiresApproval() { return requiresApproval == null || requiresApproval; }
+    public String getIntendedFor() { return intendedFor; }
+    public User getCreatedByUser() { return createdByUser; }
+
+    public void configure(int maxUses, boolean requiresApproval, String intendedFor, User createdByUser) {
+        this.maxUses = maxUses;
+        this.requiresApproval = requiresApproval;
+        this.intendedFor = intendedFor;
+        this.createdByUser = createdByUser;
+    }
+
+    /** Usable when active, not expired and below its usage limit. */
+    public boolean isUsable() {
+        return isActive() && !isExpired() && !isUsed();
     }
 
     public void markUsed(String username) {
+        this.useCount = getUseCount() + 1;
         this.usedAt = Instant.now();
         this.usedBy = username;
+    }
+
+    public void revoke(String username) {
+        this.active = false;
+        this.revokedAt = Instant.now();
+        this.revokedBy = username;
     }
 }

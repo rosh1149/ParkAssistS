@@ -1,598 +1,506 @@
-import React, { useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
-import { useLanguage } from '../../context/LanguageContext';
-import { exitApi } from '../../api/exitApi';
-import { getErrorMessage } from '../../api/client';
-import type {
-  ActiveSessionResponse,
-  PaymentMethod,
-  ExitResponse,
-} from '../../types';
-import { Navbar } from '../../components/common/Navbar';
-import { Alert } from '../../components/common/Alert';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowRightLeft,
-  Search,
-  Clock,
-  CheckCircle2,
-  Receipt,
-  RotateCcw,
-  CreditCard,
-  QrCode,
-  Banknote,
-  Printer,
-  ShieldCheck,
   AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Hourglass,
+  LogOut,
+  Printer,
+  RotateCcw,
+  ScanLine,
+  Search,
+  ShieldCheck,
+  Undo2,
+  XCircle,
+  Zap,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { exitApi } from '../../api/exitApi';
+import { paymentApi } from '../../api/paymentApi';
+import { getErrorMessage } from '../../api/client';
+import type { ActiveSessionResponse, AvailablePaymentMethod, ExitResponse, PaymentMethod, PaymentResponse } from '../../types';
+import { Navbar } from '../../components/common/Navbar';
+import { PaymentMethodPicker, referenceError } from '../../components/payment/PaymentMethodPicker';
+import { Banner, Button, Card, Dialog, EmptyState, Field, Input, KeyValue, PageHeader, StatusPill, Textarea } from '../../components/ui';
+import { METHOD_LABELS, VEHICLE_LABELS, dateOnly, dateTime, duration, money, timeOnly } from '../../lib/format';
+import { tr, trNode } from '../../i18n';
+
+/** Minutes since entry, ticking with the server clock offset so staff see the same duration the server bills. */
+function useLiveMinutes(session: ActiveSessionResponse | null) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!session) return 0;
+  const offset = new Date(session.serverTime).getTime() - Date.now();
+  return Math.max(0, Math.floor((now + offset - new Date(session.entryTime).getTime()) / 60000));
+}
 
 export const ExitStaffDashboard: React.FC = () => {
   const { user, facility } = useAuth();
-  const { t } = useLanguage();
+  const isAdmin = user?.role === 'ADMIN';
+  const searchRef = useRef<HTMLInputElement>(null);
 
-  // Search input
-  const [ticketQuery, setTicketQuery] = useState('');
-  const [plateQuery, setPlateQuery] = useState('');
-  const [searchMode, setSearchMode] = useState<'TICKET' | 'PLATE'>('TICKET');
-
-  // Loaded Session
+  const [query, setQuery] = useState('');
   const [session, setSession] = useState<ActiveSessionResponse | null>(null);
+  const [methods, setMethods] = useState<AvailablePaymentMethod[]>([]);
+  const [method, setMethod] = useState<PaymentMethod | null>(null);
+  const [reference, setReference] = useState('');
+  const [referenceTouched, setReferenceTouched] = useState(false);
+  const [pending, setPending] = useState<PaymentResponse[]>([]);
+  const [receipt, setReceipt] = useState<{ exit: ExitResponse; session: ActiveSessionResponse } | null>(null);
 
-  // Payment state
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
-
-  // Exit completed result
-  const [exitResult, setExitResult] = useState<ExitResponse | null>(null);
-
-  // Statuses
-  const [loading, setLoading] = useState(false);
-  const [processingExit, setProcessingExit] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState<PaymentResponse | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    setExitResult(null);
-    setSession(null);
+  const minutes = useLiveMinutes(session);
 
-    const query = searchMode === 'TICKET' ? ticketQuery.trim() : plateQuery.trim();
-    if (!query) {
-      setError(searchMode === 'TICKET' ? 'Please enter a ticket number.' : 'Please enter a license plate.');
+  const loadPending = useCallback(() => {
+    paymentApi.pending().then(setPending).catch(() => setPending([]));
+  }, []);
+
+  useEffect(() => {
+    paymentApi.available().then((list) => {
+      setMethods(list);
+      setMethod((current) => current ?? list.find((m) => !m.requiresVerification)?.method ?? list[0]?.method ?? null);
+    }).catch(() => setMethods([]));
+    loadPending();
+  }, [loadPending]);
+
+  const lookup = useCallback(async (value: string) => {
+    const text = value.trim();
+    if (!text) {
+      setError(tr('Enter or scan a ticket number or registration number.'));
       return;
     }
-
-    setLoading(true);
-
+    setSearching(true);
+    setError(null);
+    setNotice(null);
+    setReceipt(null);
     try {
-      let activeSession: ActiveSessionResponse;
-      if (searchMode === 'TICKET') {
-        activeSession = await exitApi.getTicket(query);
-      } else {
-        activeSession = await exitApi.searchByLicensePlate(query);
-      }
-      setSession(activeSession);
+      setSession(await exitApi.lookup(text));
+      setReference('');
+      setReferenceTouched(false);
     } catch (err) {
+      setSession(null);
       setError(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      setSearching(false);
     }
-  };
+  }, []);
 
-  const isPayAtEntry = session?.paymentTiming === 'PAY_AT_ENTRY';
-  const hasOvertimeBalance = isPayAtEntry && (session?.balanceDue != null && session.balanceDue > 0);
-  const hasRefundDue = isPayAtEntry && (session?.refundDue != null && session.refundDue > 0);
-  const isPrepaidMatched = isPayAtEntry && !hasOvertimeBalance && !hasRefundDue && ((session?.paidAmount != null && session.paidAmount > 0) || session?.paymentStatus === 'COMPLETED');
-  const isAlreadyPaid = isPrepaidMatched;
-
-  const handleCompleteExit = async () => {
+  const refreshSession = useCallback(async () => {
     if (!session) return;
-
-    setError(null);
-    setSuccess(null);
-    setProcessingExit(true);
-
     try {
-      let res: ExitResponse;
-      if (isPayAtEntry) {
-        if (hasOvertimeBalance) {
-          // Additional payment required for overtime
-          res = await exitApi.completeExit(session.sessionId, {
-            paymentId: null,
-            paymentMethod: paymentMethod,
-          });
-        } else if (hasRefundDue) {
-          // Refund due: no payment method required, backend records refund
-          res = await exitApi.completeExit(session.sessionId, {
-            paymentId: null,
-            paymentMethod: null,
-          });
-        } else if (isPrepaidMatched) {
-          // Exact match: releases space
-          res = await exitApi.completeExit(session.sessionId, {
-            paymentId: session.paymentId || undefined,
-            paymentMethod: null,
-          });
-        } else {
-          // Pay at entry required, but was not recorded at entry gate: collect here
-          const paymentRes = await exitApi.recordPayment({
-            sessionId: session.sessionId,
-            paymentMethod: paymentMethod,
-          });
-          res = await exitApi.completeExit(session.sessionId, {
-            paymentId: paymentRes.id,
-            paymentMethod: null,
-          });
-        }
-      } else {
-        // Standard Pay at Exit
-        res = await exitApi.completeExit(session.sessionId, {
-          paymentId: null,
-          paymentMethod: paymentMethod,
-        });
-      }
-      setExitResult(res);
-      setSuccess(t('exitSuccessMessage'));
+      setSession(await exitApi.lookup(session.ticketNumber));
     } catch (err) {
       setError(getErrorMessage(err));
+    }
+  }, [session]);
+
+  // Keep the quote current while the vehicle is at the barrier.
+  useEffect(() => {
+    if (!session) return;
+    const timer = window.setInterval(refreshSession, 60000);
+    return () => window.clearInterval(timer);
+  }, [session, refreshSession]);
+
+  const reset = () => {
+    setSession(null);
+    setReceipt(null);
+    setQuery('');
+    setError(null);
+    setNotice(null);
+    loadPending();
+    window.setTimeout(() => searchRef.current?.focus(), 50);
+  };
+
+  const run = async (action: () => Promise<void>) => {
+    setWorking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(getErrorMessage(err));
+      await refreshSession();
     } finally {
-      setProcessingExit(false);
+      setWorking(false);
     }
   };
 
-  const handleReset = () => {
-    setTicketQuery('');
-    setPlateQuery('');
-    setSession(null);
-    setExitResult(null);
-    setError(null);
-    setSuccess(null);
-  };
+  const selected = methods.find((m) => m.method === method) ?? null;
+  const pendingForSession = session?.payments.filter((p) => p.paymentStatus === 'PENDING') ?? [];
+  const hasPending = pendingForSession.length > 0;
+  const balance = session?.balanceDue ?? 0;
+  const refund = session?.refundDue ?? 0;
+  const refProblem = selected?.requiresVerification ? referenceError(reference) : null;
 
-  const calculateDuration = (entryTimeStr: string) => {
-    const entry = new Date(entryTimeStr).getTime();
-    const now = Date.now();
-    const diffMins = Math.max(1, Math.floor((now - entry) / (1000 * 60)));
-    const hours = Math.floor(diffMins / 60);
-    const mins = diffMins % 60;
-    if (hours === 0) return `${mins} mins`;
-    return `${hours} hr ${mins} mins`;
+  const collectAndExit = () =>
+    run(async () => {
+      if (!session || !method) return;
+      if (selected?.requiresVerification) {
+        setReferenceTouched(true);
+        if (refProblem) return;
+        await paymentApi.record({ sessionId: session.sessionId, paymentMethod: method, transactionReference: reference.trim() });
+        setNotice(tr('Bank transfer recorded. Confirm it once the amount shows in the account, then complete the exit.'));
+        await refreshSession();
+        loadPending();
+        return;
+      }
+      const exit = await exitApi.completeExit(session.sessionId, { paymentMethod: method });
+      setReceipt({ exit, session: { ...session, paymentMethod: method } });
+    });
+
+  const completeExit = () =>
+    run(async () => {
+      if (!session) return;
+      const exit = await exitApi.completeExit(session.sessionId, {});
+      setReceipt({ exit, session });
+    });
+
+  const verify = (payment: PaymentResponse, approved: boolean, note?: string) =>
+    run(async () => {
+      await paymentApi.verify(payment.id, approved, note);
+      setNotice(approved ? tr('Transfer {0} confirmed.', { 0: payment.transactionReference }) : tr('Transfer {0} rejected.', { 0: payment.transactionReference }));
+      setRejecting(null);
+      setRejectReason('');
+      loadPending();
+      if (session && payment.sessionId === session.sessionId) await refreshSession();
+    });
+
+  const override = () =>
+    run(async () => {
+      if (!session) return;
+      const exit = await exitApi.overrideExit(session.sessionId, overrideReason.trim());
+      setOverrideOpen(false);
+      setOverrideReason('');
+      setReceipt({ exit, session });
+    });
+
+  const statusPill = () => {
+    if (!session) return null;
+    if (hasPending) return <StatusPill tone="warning" icon={<Hourglass className="h-3 w-3" aria-hidden />}>{tr('Transfer awaiting verification')}</StatusPill>;
+    if (refund > 0) return <StatusPill tone="info" icon={<Undo2 className="h-3 w-3" aria-hidden />}>{tr('Refund due')}</StatusPill>;
+    if (session.exitAllowed) return <StatusPill tone="success" icon={<CheckCircle2 className="h-3 w-3" aria-hidden />}>{tr('Paid — ready to exit')}</StatusPill>;
+    return <StatusPill tone="danger" icon={<AlertTriangle className="h-3 w-3" aria-hidden />}>{tr('Payment due')}</StatusPill>;
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="flex min-h-screen flex-col">
       <Navbar />
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <PageHeader
+          icon={<LogOut className="h-5 w-5" />}
+          title={tr('Exit gate')}
+          subtitle={tr('Find the vehicle, settle the fee and release the space.')}
+          actions={(session || receipt) && <Button variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={reset}>{tr('Next vehicle')}</Button>}
+        />
 
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex-1">
-        {/* Header Bar */}
-        <div className="mb-6 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-              <ArrowRightLeft className="w-5 h-5 text-blue-600" />
-              {t('vehicleExitTitle')}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Lookup active parking tickets, verify duration charges, record payment, and complete exit checkout
-            </p>
-          </div>
+        {isAdmin && (
+          <Banner tone="info" title={tr('Administrator view')}>
+            {tr('Look up vehicles, verify bank transfers and authorise exits with an unpaid balance. Routine exits are completed by exit staff.')}
+          </Banner>
+        )}
+        {error && <Banner tone="danger" onClose={() => setError(null)}>{error}</Banner>}
+        {notice && <Banner tone="success" onClose={() => setNotice(null)}>{notice}</Banner>}
 
-          {(session || exitResult) && (
-            <button
-              onClick={handleReset}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              New Exit Search
-            </button>
-          )}
-        </div>
-
-        {error && <Alert type="error" message={error} className="mb-6" onClose={() => setError(null)} />}
-        {success && <Alert type="success" message={success} className="mb-6" onClose={() => setSuccess(null)} />}
-
-        {/* 1. SEARCH SECTION (When no exit result yet) */}
-        {!exitResult && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6">
-              {/* Search Mode Switcher Tabs */}
-              <div className="flex gap-2 mb-4 border-b border-slate-200 pb-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchMode('TICKET');
-                    setError(null);
+        {receipt ? (
+          <ExitReceipt facilityName={facility?.name} operator={user?.username} exit={receipt.exit} session={receipt.session} onNext={reset} />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="space-y-6 lg:col-span-8">
+              <Card>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    lookup(query);
                   }}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                    searchMode === 'TICKET'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
+                  className="flex flex-col gap-3 sm:flex-row"
                 >
-                  {t('searchTicketPrompt')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchMode('PLATE');
-                    setError(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                    searchMode === 'PLATE'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {t('searchPlatePrompt')}
-                </button>
-              </div>
-
-              <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-3">
-                <div className="relative flex-1 rounded-xl shadow-xs">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <Search className="w-4 h-4" />
-                  </div>
-                  {searchMode === 'TICKET' ? (
-                    <input
-                      type="text"
-                      required
-                      value={ticketQuery}
-                      onChange={(e) => setTicketQuery(e.target.value)}
-                      placeholder="e.g. PA-20261005-XXXX or TICKET-123"
-                      className="block w-full pl-10 pr-3 py-3 border border-slate-300 rounded-xl text-sm font-mono font-bold uppercase placeholder:normal-case placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  <div className="relative flex-1">
+                    <ScanLine className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" aria-hidden />
+                    <label htmlFor="exit-search" className="sr-only">{tr('Ticket or registration number')}</label>
+                    <Input
+                      id="exit-search"
+                      ref={searchRef}
+                      autoFocus
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value.toUpperCase())}
+                      placeholder={tr('Scan ticket or type registration number')}
+                      className="h-14 pl-11 font-mono text-lg font-semibold uppercase tracking-wide placeholder:font-sans placeholder:text-base placeholder:font-normal placeholder:normal-case placeholder:tracking-normal"
                     />
-                  ) : (
-                    <input
-                      type="text"
-                      required
-                      value={plateQuery}
-                      onChange={(e) => setPlateQuery(e.target.value)}
-                      placeholder="e.g. MH12AB1234"
-                      className="block w-full pl-10 pr-3 py-3 border border-slate-300 rounded-xl text-sm font-mono font-bold uppercase placeholder:normal-case placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  )}
-                </div>
+                  </div>
+                  <Button type="submit" size="lg" loading={searching} icon={<Search className="h-5 w-5" />} className="h-14">
+                    {tr('Find vehicle')}
+                  </Button>
+                </form>
+                <p className="mt-2 text-xs text-slate-500">{tr('Lost ticket? Search by registration number — any spacing or hyphens work.')}</p>
+              </Card>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 text-white font-bold text-sm shadow-md hover:bg-blue-700 transition-all disabled:opacity-50 cursor-pointer"
+              {!session ? (
+                <Card>
+                  <EmptyState icon={<Search className="h-6 w-6" />} title={tr('No vehicle selected')}>
+                    {tr('Scan the customer\'s ticket or enter the registration number to see the parking duration and fee.')}
+                  </EmptyState>
+                </Card>
+              ) : (
+                <Card
+                  title={
+                    <span className="flex flex-wrap items-center gap-3">
+                      <span className="font-mono text-xl tracking-wide">{session.licensePlate ?? tr('Unregistered')}</span>
+                      {statusPill()}
+                    </span>
+                  }
+                  subtitle={
+                    <span>
+                      {tr('Ticket')}{' '}<span className="font-mono">{session.ticketNumber}</span> · {VEHICLE_LABELS[session.vehicleCategory]}
+                      {session.electric && <Zap className="ml-1 inline h-3 w-3 text-amber-500" aria-label={tr('EV')} />} ·{' '}
+                      {session.slotNumber ? `${session.areaName} · ${session.slotNumber}` : session.areaName}
+                    </span>
+                  }
                 >
-                  {loading ? (
-                    t('loading')
-                  ) : (
-                    <>
-                      <Search className="w-4 h-4" />
-                      {t('searchTicketBtn')}
-                    </>
-                  )}
-                </button>
-              </form>
-            </div>
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                    <div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">{tr('Entered')}</p>
+                          <p className="text-lg font-semibold text-slate-900">{timeOnly(session.entryTime)}</p>
+                          <p className="text-xs text-slate-500">{dateOnly(session.entryTime)}</p>
+                        </div>
+                        <div className="rounded-xl bg-slate-50 p-3">
+                          <p className="text-xs text-slate-500">{tr('Parked for')}</p>
+                          <p className="flex items-center gap-1.5 text-lg font-semibold text-slate-900">
+                            <Clock className="h-4 w-4 text-slate-400" aria-hidden /> {duration(minutes)}
+                          </p>
+                          <p className="text-xs text-slate-500">{tr('Measured by server')}</p>
+                        </div>
+                      </div>
+                      <p className="mt-3 text-xs text-slate-500">{trNode('Tariff: {0}', { 0: session.tariff })}</p>
+                      {session.payments.length > 0 && (
+                        <div className="mt-4">
+                          <p className="mb-1 text-xs font-semibold text-slate-700">{tr('Payments')}</p>
+                          <ul className="divide-y divide-slate-100 text-sm">
+                            {session.payments.map((payment) => (
+                              <li key={payment.id} className="flex items-center justify-between gap-2 py-1.5">
+                                <span className="text-slate-600">
+                                  {METHOD_LABELS[payment.paymentMethod]}
+                                  {payment.transactionReference && <span className="ml-1 font-mono text-xs">{payment.transactionReference}</span>}
+                                </span>
+                                <span className="flex items-center gap-2">
+                                  <span className="font-medium tabular-nums">{money(payment.amount)}</span>
+                                  <StatusPill tone={payment.paymentStatus === 'COMPLETED' ? 'success' : payment.paymentStatus === 'PENDING' ? 'warning' : payment.paymentStatus === 'REFUNDED' ? 'info' : 'danger'}>
+                                    {tr(payment.paymentStatus.charAt(0) + payment.paymentStatus.slice(1).toLowerCase())}
+                                  </StatusPill>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
 
-            {/* 2. ACTIVE SESSION & CHECKOUT DETAILS */}
-            {session && (
-              <div className="bg-white rounded-2xl border-2 border-blue-500 shadow-lg p-5 sm:p-6 space-y-6 animate-fadeIn">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">{t('sessionDetails')}</h3>
-                    <p className="text-xs text-slate-500 font-mono">
-                      Ticket #{session.ticketNumber}
-                    </p>
-                  </div>
-                  {hasOvertimeBalance ? (
-                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 border border-rose-200 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                      Overtime Stay (Additional ₹{session.balanceDue} Due)
-                    </span>
-                  ) : hasRefundDue ? (
-                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-purple-100 text-purple-800 border border-purple-200 flex items-center gap-1.5">
-                      <RotateCcw className="w-3.5 h-3.5 text-purple-600" />
-                      Early Exit (Refund ₹{session.refundDue} Due)
-                    </span>
-                  ) : isPrepaidMatched ? (
-                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      Paid at Entry (Prepaid Matched)
-                    </span>
-                  ) : isPayAtEntry ? (
-                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                      Pay at Entry (Payment Pending)
-                    </span>
-                  ) : (
-                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
-                      Active Session (Pay at Exit)
-                    </span>
-                  )}
-                </div>
-
-                {/* Session Breakdown Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] text-slate-500 font-semibold block uppercase">
-                      License Plate
-                    </span>
-                    <span className="font-mono font-bold text-base text-slate-900 mt-1 block">
-                      {session.licensePlate || 'N/A'}
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] text-slate-500 font-semibold block uppercase">
-                      {t('entryTime')}
-                    </span>
-                    <span className="font-mono font-bold text-xs text-slate-900 mt-1 block">
-                      {new Date(session.entryTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      {new Date(session.entryTime).toLocaleDateString()}
-                    </span>
+                    <div className="rounded-xl border border-slate-200 p-4">
+                      <KeyValue label={tr('Parking charge')} value={money(session.calculatedCharge)} />
+                      <KeyValue label={tr('Paid')} value={money(session.paidAmount)} />
+                      {session.pendingAmount > 0 && <KeyValue label={tr('Awaiting verification')} value={money(session.pendingAmount)} />}
+                      <div className="mt-2 border-t border-slate-200 pt-3">
+                        {refund > 0 ? (
+                          <>
+                            <p className="text-xs font-medium text-sky-700">{tr('Refund to customer')}</p>
+                            <p className="text-3xl font-semibold tabular-nums text-sky-700">{money(refund)}</p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-xs font-medium text-slate-500">{session.outstandingAmount > 0 ? tr('Amount due') : tr('Balance')}</p>
+                            <p className={`text-3xl font-semibold tabular-nums ${session.outstandingAmount > 0 ? 'text-slate-900' : 'text-emerald-700'}`}>
+                              {money(session.outstandingAmount)}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] text-slate-500 font-semibold block uppercase">
-                      Estimated Stay
-                    </span>
-                    <span className="font-mono font-bold text-sm text-slate-900 mt-1 block">
-                      {session.estimatedDurationMinutes != null
-                        ? `${Math.floor(session.estimatedDurationMinutes / 60)}h ${session.estimatedDurationMinutes % 60 > 0 ? `${session.estimatedDurationMinutes % 60}m` : ''}`
-                        : 'Not specified'}
-                    </span>
-                    {session.paidAmount != null && (
-                      <span className="text-[10px] text-slate-500 font-medium">
-                        Prepaid: ₹{session.paidAmount}
-                      </span>
+                  <div className="mt-6 border-t border-slate-100 pt-5">
+                    {hasPending ? (
+                      <div className="space-y-3">
+                        {pendingForSession.map((payment) => (
+                          <Banner key={payment.id} tone="warning" title={tr('Bank transfer {0} · ref {1}', { 0: money(payment.amount), 1: payment.transactionReference })}>
+                            {tr('Check the facility\'s bank account for this credit before releasing the vehicle.')}
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <Button size="sm" variant="success" loading={working} icon={<ShieldCheck className="h-4 w-4" />} onClick={() => verify(payment, true)}>
+                                {tr('Received — confirm')}
+                              </Button>
+                              <Button size="sm" variant="secondary" disabled={working} icon={<XCircle className="h-4 w-4" />} onClick={() => setRejecting(payment)}>
+                                {tr('Not received')}
+                              </Button>
+                            </div>
+                          </Banner>
+                        ))}
+                      </div>
+                    ) : refund > 0 ? (
+                      !isAdmin && (
+                        <Button size="lg" block loading={working} icon={<Undo2 className="h-5 w-5" />} onClick={completeExit}>{trNode('Return {0} & complete exit', { 0: money(refund) })}</Button>
+                      )
+                    ) : balance > 0 ? (
+                      <div className="space-y-4">
+                        {!isAdmin && (
+                          <>
+                            <p className="text-sm font-semibold text-slate-900">{trNode('Collect {0}', { 0: money(balance) })}</p>
+                            {methods.length === 0 ? (
+                              <Banner tone="warning">{tr('No payment methods are enabled. Ask an administrator to enable one.')}</Banner>
+                            ) : (
+                              <PaymentMethodPicker
+                                methods={methods}
+                                value={method}
+                                onChange={setMethod}
+                                reference={reference}
+                                onReferenceChange={setReference}
+                                referenceError={referenceTouched ? refProblem : null}
+                                disabled={working}
+                              />
+                            )}
+                            <Button size="lg" block loading={working} disabled={!method} icon={<CheckCircle2 className="h-5 w-5" />} onClick={collectAndExit}>
+                              {selected?.requiresVerification ? tr('Record transfer of {0}', { 0: money(balance) }) : tr('Collect {0} & release vehicle', { 0: money(balance) })}
+                            </Button>
+                          </>
+                        )}
+                        {isAdmin && (
+                          <Button variant="warning" block icon={<ShieldCheck className="h-4 w-4" />} onClick={() => setOverrideOpen(true)}>
+                            {tr('Authorise exit without full payment')}
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      !isAdmin && (
+                        <Button size="lg" variant="success" block loading={working} icon={<LogOut className="h-5 w-5" />} onClick={completeExit}>
+                          {tr('Complete exit & release space')}
+                        </Button>
+                      )
+                    )}
+                    {isAdmin && hasPending && (
+                      <Button variant="ghost" className="mt-3" onClick={() => setOverrideOpen(true)}>{tr('Authorise exit without waiting')}</Button>
                     )}
                   </div>
-
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] text-slate-500 font-semibold block uppercase">
-                      {t('durationElapsed')}
-                    </span>
-                    <span className="font-bold text-base text-slate-900 mt-1 block flex items-center gap-1.5">
-                      <Clock className="w-4 h-4 text-slate-500" />
-                      {calculateDuration(session.entryTime)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* FEE TOTAL BANNER */}
-                {hasOvertimeBalance ? (
-                  <div className="bg-gradient-to-r from-amber-950 to-rose-950 text-white rounded-2xl p-6 text-center shadow-md">
-                    <div className="text-xs font-bold uppercase tracking-widest text-amber-300 flex items-center justify-center gap-1.5">
-                      <AlertTriangle className="w-4 h-4 text-amber-400" />
-                      Overtime Stay — Additional Balance Due
-                    </div>
-                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-amber-300 mt-1">
-                      ₹{session.balanceDue}
-                    </div>
-                    <p className="text-xs text-amber-200 mt-2 font-medium">
-                      Customer prepaid ₹{session.paidAmount} for {session.estimatedDurationMinutes} mins. Actual parking charge is ₹{session.calculatedCharge}. Collect difference of ₹{session.balanceDue}.
-                    </p>
-                  </div>
-                ) : hasRefundDue ? (
-                  <div className="bg-gradient-to-r from-slate-900 to-purple-950 text-white rounded-2xl p-6 text-center shadow-md">
-                    <div className="text-xs font-bold uppercase tracking-widest text-purple-300 flex items-center justify-center gap-1.5">
-                      <RotateCcw className="w-4 h-4 text-purple-400" />
-                      Early Departure — Refund Due to Customer
-                    </div>
-                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-purple-300 mt-1">
-                      ₹{session.refundDue}
-                    </div>
-                    <p className="text-xs text-purple-200 mt-2 font-medium">
-                      Customer prepaid ₹{session.paidAmount} for {session.estimatedDurationMinutes} mins. Actual parking charge is ₹{session.calculatedCharge}. Refund of ₹{session.refundDue} to be returned to customer.
-                    </p>
-                  </div>
-                ) : isPrepaidMatched ? (
-                  <div className="bg-gradient-to-r from-emerald-900 to-slate-900 text-white rounded-2xl p-6 text-center shadow-md">
-                    <div className="text-xs font-bold uppercase tracking-widest text-emerald-300 flex items-center justify-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      Prepaid at Entry — Exact Match
-                    </div>
-                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-300 mt-1">
-                      ₹{session.paidAmount}
-                    </div>
-                    <p className="text-xs text-emerald-200 mt-2 font-semibold">
-                      Prepaid via {session.paymentMethod || 'Prepaid'} covers actual stay charge (₹{session.calculatedCharge}). Space is released without collecting payment.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="bg-gradient-to-r from-slate-900 to-brand-950 text-white rounded-2xl p-6 text-center shadow-md">
-                    <div className="text-xs font-bold uppercase tracking-widest text-slate-400">
-                      {t('calculatedFee')}
-                    </div>
-                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-400 mt-1">
-                      ₹{session.calculatedCharge}
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      {isPayAtEntry
-                        ? 'Pay at Entry was required but not recorded. Please collect entry fee.'
-                        : 'Server-calculated amount based on facility pricing rule & elapsed duration'}
-                    </p>
-                  </div>
-                )}
-
-                {/* PAYMENT METHOD SELECTOR (Shown if balance is due or standard pay-at-exit) */}
-                {(!isAlreadyPaid && !hasRefundDue) && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                      {hasOvertimeBalance ? `Payment Method for Difference (₹${session.balanceDue})` : t('paymentMethod')}
-                    </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {(['UPI', 'CASH', 'CARD', 'OTHER'] as PaymentMethod[]).map((method) => (
-                        <button
-                          key={method}
-                          type="button"
-                          onClick={() => setPaymentMethod(method)}
-                          className={`p-3 rounded-xl border text-xs font-bold transition-all flex flex-col items-center gap-2 cursor-pointer ${
-                            paymentMethod === method
-                              ? 'bg-brand-600 text-white border-brand-700 shadow-md ring-2 ring-brand-300'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {method === 'UPI' && <QrCode className="w-5 h-5" />}
-                          {method === 'CASH' && <Banknote className="w-5 h-5" />}
-                          {method === 'CARD' && <CreditCard className="w-5 h-5" />}
-                          {method === 'OTHER' && <Receipt className="w-5 h-5" />}
-                          <span>{t(method)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* ACTION BUTTON */}
-                <button
-                  type="button"
-                  onClick={handleCompleteExit}
-                  disabled={processingExit}
-                  className={`w-full flex justify-center items-center gap-2 py-4 px-6 rounded-xl shadow-xl text-base font-black text-white transition-all cursor-pointer disabled:opacity-50 ${
-                    hasOvertimeBalance
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : hasRefundDue
-                      ? 'bg-purple-600 hover:bg-purple-700'
-                      : isPrepaidMatched
-                      ? 'bg-emerald-600 hover:bg-emerald-700'
-                      : 'bg-blue-600 hover:bg-blue-700'
-                  }`}
-                >
-                  {processingExit ? (
-                    t('loading')
-                  ) : hasOvertimeBalance ? (
-                    <>
-                      <CheckCircle2 className="w-5 h-5" />
-                      Collect Difference of ₹{session.balanceDue} & Complete Exit
-                    </>
-                  ) : hasRefundDue ? (
-                    <>
-                      <RotateCcw className="w-5 h-5" />
-                      Record Refund of ₹{session.refundDue} & Complete Exit
-                    </>
-                  ) : isPrepaidMatched ? (
-                    <>
-                      <CheckCircle2 className="w-5 h-5" />
-                      Release Space & Complete Exit
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-5 h-5" />
-                      {t('recordPaymentAndExit')} (₹{session.calculatedCharge})
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 3. EXIT CONFIRMATION RECEIPT (After successful checkout) */}
-        {exitResult && (
-          <div className="max-w-md mx-auto py-4 animate-fadeIn">
-            <div
-              id="printable-ticket"
-              className="bg-white rounded-2xl border-2 border-slate-900 p-6 shadow-xl relative"
-            >
-              <div className="text-center border-b-2 border-dashed border-slate-300 pb-4 mb-4">
-                <div className="inline-flex items-center justify-center p-2 rounded-xl bg-emerald-600 text-white mb-2">
-                  <CheckCircle2 className="w-7 h-7" />
-                </div>
-                <h2 className="text-xl font-black uppercase tracking-wider text-slate-900">
-                  {facility?.name || 'ParkAssist Parking'}
-                </h2>
-                <p className="text-xs text-slate-500 font-mono mt-0.5">
-                  Exit & Payment Receipt
-                </p>
-              </div>
-
-              {exitResult.refundAmount && exitResult.refundAmount > 0 ? (
-                <div className="bg-purple-50 text-purple-950 rounded-xl p-4 text-center my-4 border border-purple-200">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-purple-700">
-                    Refund Issued to Customer
-                  </div>
-                  <div className="text-3xl font-black text-purple-700 mt-1">
-                    ₹{exitResult.refundAmount}
-                  </div>
-                  <div className="text-xs font-semibold text-purple-800 mt-0.5">
-                    Early Exit Adjustment • Net Parking Charge: ₹{exitResult.amountPaid}
-                  </div>
-                </div>
-              ) : hasOvertimeBalance ? (
-                <div className="bg-amber-50 text-amber-950 rounded-xl p-4 text-center my-4 border border-amber-200">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-amber-700">
-                    Total Amount Paid (Including Overtime)
-                  </div>
-                  <div className="text-3xl font-black text-amber-800 mt-1">
-                    ₹{exitResult.amountPaid}
-                  </div>
-                  <div className="text-xs font-semibold text-amber-800 mt-0.5">
-                    Prepaid: ₹{session?.paidAmount} • Overtime Difference: ₹{session?.balanceDue} via {paymentMethod}
-                  </div>
-                </div>
-              ) : (
-                <div className="bg-emerald-50 text-emerald-950 rounded-xl p-4 text-center my-4 border border-emerald-200">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-700">
-                    {isAlreadyPaid ? 'Amount Prepaid at Entry' : 'Amount Paid'}
-                  </div>
-                  <div className="text-3xl font-black text-emerald-700 mt-1">
-                    ₹{exitResult.amountPaid}
-                  </div>
-                  <div className="text-xs font-semibold text-emerald-800 mt-0.5">
-                    {isAlreadyPaid
-                      ? `Prepaid via ${session?.paymentMethod || 'Entry Payment'}`
-                      : `Paid via ${paymentMethod}`}
-                  </div>
-                </div>
+                </Card>
               )}
-
-              <div className="space-y-2 text-xs text-slate-700 py-2 border-b-2 border-dashed border-slate-300">
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-slate-500">Session ID:</span>
-                  <span className="font-mono text-slate-900 text-[11px]">
-                    {exitResult.sessionId.slice(0, 13)}...
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-slate-500">Exit Timestamp:</span>
-                  <span className="font-mono text-slate-900">
-                    {new Date(exitResult.exitTime).toLocaleString()}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-slate-500">Exit Operator:</span>
-                  <span className="font-medium text-slate-900">{user?.username}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-slate-500">Status:</span>
-                  <span className="font-bold text-emerald-700 uppercase">Released & Closed</span>
-                </div>
-              </div>
-
-              <div className="text-center pt-4 text-slate-500 text-[11px] italic">
-                Thank you for parking with us! Drive safely.
-              </div>
             </div>
 
-            <div className="mt-5 flex gap-3 no-print">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-900 text-white font-bold text-sm shadow-md hover:bg-slate-800 transition-all cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                Print Receipt
-              </button>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 text-white font-bold text-sm shadow-md hover:bg-blue-700 transition-all cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Next Exit
-              </button>
-            </div>
+            <aside className="space-y-6 lg:col-span-4">
+              <Card title={tr('Transfers to verify')} subtitle={tr('Bank transfers recorded but not yet confirmed')} bodyClassName="p-0">
+                {pending.length === 0 ? (
+                  <p className="px-5 py-6 text-sm text-slate-500">{tr('Nothing waiting.')}</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {pending.map((payment) => (
+                      <li key={payment.id} className="px-5 py-3">
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <button type="button" className="font-mono font-semibold text-brand-700 hover:underline cursor-pointer" onClick={() => { setQuery(payment.ticketNumber ?? ''); lookup(payment.ticketNumber ?? ''); }}>
+                            {payment.licensePlate ?? payment.ticketNumber}
+                          </button>
+                          <span className="font-semibold tabular-nums">{money(payment.amount)}</span>
+                        </div>
+                        <p className="text-xs text-slate-500">{trNode('Ref {0} · {1}', { 0: payment.transactionReference, 1: dateTime(payment.paymentTime) })}</p>
+                        <div className="mt-2 flex gap-2">
+                          <Button size="sm" variant="secondary" disabled={working} onClick={() => verify(payment, true)}>{tr('Confirm')}</Button>
+                          <Button size="sm" variant="ghost" disabled={working} onClick={() => setRejecting(payment)}>{tr('Reject')}</Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            </aside>
           </div>
         )}
       </main>
+
+      <Dialog
+        open={!!rejecting}
+        title={tr('Reject bank transfer')}
+        description={tr('The customer will need to pay again with another method.')}
+        onClose={() => setRejecting(null)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRejecting(null)}>{tr('Cancel')}</Button>
+            <Button variant="danger" loading={working} disabled={rejectReason.trim().length < 3} onClick={() => rejecting && verify(rejecting, false, rejectReason.trim())}>
+              {tr('Reject transfer')}
+            </Button>
+          </>
+        }
+      >
+        <Field label={tr('Reason')} required hint={tr('Recorded in the audit log.')}>
+          {(id) => <Textarea id={id} rows={3} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder={tr('e.g. No matching credit in the bank statement')} />}
+        </Field>
+      </Dialog>
+
+      <Dialog
+        open={overrideOpen}
+        title={tr('Authorise exit with unpaid balance')}
+        description={session ? tr('{0} will be written off for {1}.', { 0: money(session.outstandingAmount), 1: session.licensePlate }) : undefined}
+        onClose={() => setOverrideOpen(false)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setOverrideOpen(false)}>{tr('Cancel')}</Button>
+            <Button variant="warning" loading={working} disabled={overrideReason.trim().length < 10} onClick={override}>
+              {tr('Authorise exit')}
+            </Button>
+          </>
+        }
+      >
+        <Field label={tr('Reason')} required hint={tr('At least 10 characters. Your name, the amount and this reason are recorded in the audit log.')}>
+          {(id) => <Textarea id={id} rows={3} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder={tr('e.g. Ambulance on duty — fee waived by duty manager')} />}
+        </Field>
+      </Dialog>
     </div>
   );
 };
+
+const ExitReceipt: React.FC<{
+  facilityName?: string;
+  operator?: string;
+  exit: ExitResponse;
+  session: ActiveSessionResponse;
+  onNext: () => void;
+}> = ({ facilityName, operator, exit, session, onNext }) => (
+  <div className="mx-auto w-full max-w-md">
+    <div id="printable-ticket" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg">
+      <div className={`px-6 py-5 text-white ${exit.overridden ? 'bg-amber-600' : 'bg-emerald-600'}`}>
+        <p className="flex items-center gap-1.5 text-sm font-medium">
+          <CheckCircle2 className="h-4 w-4" aria-hidden /> {exit.overridden ? tr('Exit authorised by administrator') : tr('Exit complete — space released')}
+        </p>
+        <p className="mt-1 text-lg font-semibold">{facilityName ?? tr('ParkAssist')}</p>
+      </div>
+      <div className="px-6 py-5">
+        <p className="font-mono text-xl font-semibold tracking-wide text-slate-900">{exit.licensePlate}</p>
+        <p className="text-sm text-slate-500">{tr('Ticket')}{' '}<span className="font-mono">{exit.ticketNumber}</span></p>
+        <div className="mt-4 divide-y divide-slate-100">
+          <KeyValue label={tr('Entry')} value={dateTime(exit.entryTime)} />
+          <KeyValue label={tr('Exit')} value={dateTime(exit.exitTime)} />
+          <KeyValue label={tr('Duration')} value={duration(exit.durationMinutes)} />
+          <KeyValue label={tr('Parking charge')} value={money(exit.totalActualCharge)} />
+          <KeyValue label={tr('Paid')} value={money(exit.amountPaid)} strong />
+          {exit.refundAmount > 0 && <KeyValue label={tr('Refunded')} value={money(exit.refundAmount)} />}
+          {exit.waivedAmount > 0 && <KeyValue label={tr('Waived')} value={money(exit.waivedAmount)} />}
+          {session.paymentMethod && <KeyValue label={tr('Method')} value={METHOD_LABELS[session.paymentMethod]} />}
+          {operator && <KeyValue label={tr('Operator')} value={operator} />}
+        </div>
+        <p className="mt-4 text-center text-xs text-slate-400">{tr('Thank you — drive safely.')}</p>
+      </div>
+    </div>
+    <div className="mt-4 grid grid-cols-2 gap-3 no-print">
+      <Button variant="secondary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()}>{tr('Print receipt')}</Button>
+      <Button icon={<RotateCcw className="h-4 w-4" />} onClick={onNext} autoFocus>{tr('Next vehicle')}</Button>
+    </div>
+  </div>
+);

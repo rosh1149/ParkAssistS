@@ -7,39 +7,23 @@ import type {
   AssignParkingRequest,
   AssignmentResponse,
   EntryResponse,
-  RecordPaymentRequest,
-  PaymentResponse,
   PaymentMethod,
 } from '../types';
 
 export const entryApi = {
-  createVehicle: async (data: CreateVehicleRequest): Promise<Vehicle> => {
-    const res = await apiClient.post<Vehicle>('/vehicles', data);
-    return res.data;
-  },
+  createVehicle: async (data: CreateVehicleRequest): Promise<Vehicle> =>
+    (await apiClient.post<Vehicle>('/vehicles', data)).data,
 
-  getRecommendation: async (data: AllocationRequest): Promise<AllocationResponse> => {
-    const res = await apiClient.post<AllocationResponse>('/parking/recommend', data);
-    return res.data;
-  },
+  getRecommendation: async (data: AllocationRequest): Promise<AllocationResponse> =>
+    (await apiClient.post<AllocationResponse>('/parking/recommend', data)).data,
 
-  assignParking: async (data: AssignParkingRequest): Promise<AssignmentResponse> => {
-    const res = await apiClient.post<AssignmentResponse>('/parking/assign', data);
-    return res.data;
-  },
+  assignParking: async (data: AssignParkingRequest): Promise<AssignmentResponse> =>
+    (await apiClient.post<AssignmentResponse>('/parking/assign', data)).data,
 
-  createSession: async (assignmentId: string, paymentMethod?: PaymentMethod, expectedDurationMinutes?: number): Promise<EntryResponse> => {
-    const res = await apiClient.post<EntryResponse>('/sessions', { assignmentId, paymentMethod, expectedDurationMinutes });
-    return res.data;
-  },
+  /** Entry time is assigned by the server; no time or duration is sent. */
+  createSession: async (assignmentId: string, paymentMethod?: PaymentMethod | null, transactionReference?: string | null): Promise<EntryResponse> =>
+    (await apiClient.post<EntryResponse>('/sessions', { assignmentId, paymentMethod: paymentMethod ?? null, transactionReference: transactionReference ?? null })).data,
 
-  recordPayment: async (data: RecordPaymentRequest): Promise<PaymentResponse> => {
-    const res = await apiClient.post<PaymentResponse>('/payments', data);
-    return res.data;
-  },
-
-  getAssignmentStatus: async (assignmentId: string): Promise<AssignmentResponse> => {
-    const res = await apiClient.post<AssignmentResponse>(`/parking/assignments/${assignmentId}/status`);
-    return res.data;
-  },
+  getAssignmentStatus: async (assignmentId: string): Promise<AssignmentResponse> =>
+    (await apiClient.post<AssignmentResponse>(`/parking/assignments/${assignmentId}/status`)).data,
 };

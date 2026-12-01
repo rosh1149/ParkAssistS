@@ -17,4 +17,18 @@ public interface ParkingFeatureRepository extends JpaRepository<ParkingFeature, 
     Optional<ParkingFeature> findByIdAndFacilityId(UUID id, UUID facilityId);
 
     boolean existsByFacilityIdAndFeatureNameIgnoreCase(UUID facilityId, String featureName);
+
+    boolean existsByFacilityIdAndFeatureNameIgnoreCaseAndIdNot(UUID facilityId, String featureName, UUID id);
+
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(value = "delete from area_feature_mapping where feature_id = :featureId", nativeQuery = true)
+    void detachFromAreas(@org.springframework.data.repository.query.Param("featureId") UUID featureId);
+
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(value = "delete from slot_feature_mapping where feature_id = :featureId", nativeQuery = true)
+    void detachFromSlots(@org.springframework.data.repository.query.Param("featureId") UUID featureId);
+
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(value = "update feature_locations set area_id = null where area_id = :areaId", nativeQuery = true)
+    void detachLocationsFromArea(@org.springframework.data.repository.query.Param("areaId") UUID areaId);
 }

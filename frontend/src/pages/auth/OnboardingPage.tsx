@@ -1,40 +1,58 @@
-import React, { useState } from 'react';
+import { LanguageSwitcher } from '../../components/common/LanguageSwitcher';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Building2, CheckCircle2, Clock3 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { authApi } from '../../api/authApi';
 import { getErrorMessage } from '../../api/client';
-import { Alert } from '../../components/common/Alert';
-import { Building2, User, Lock, MapPin, Clock, ArrowLeft } from 'lucide-react';
+import type { FacilityDetailsInput } from '../../platform/types';
+import { Banner, Button, Card, Field, Input } from '../../components/ui';
+import { FacilityDetailsForm, emptyFacility, normaliseFacility, validateFacility } from '../superadmin/FacilityDetailsForm';
+import { tr, trNode } from '../../i18n';
 
 interface OnboardingPageProps {
   onNavigateToLogin: () => void;
 }
 
+type Result = { status: string; facilityName: string; username: string; message: string | null };
+
 export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigateToLogin }) => {
   const { t } = useLanguage();
-
-  const [formData, setFormData] = useState({
-    facilityName: '',
-    facilityType: 'COMMERCIAL' as 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER',
-    address: '',
-    holdTimeoutSeconds: 120,
-    adminName: '',
-    username: '',
-    password: '',
-  });
-
+  const [facility, setFacility] = useState<FacilityDetailsInput>(emptyFacility);
+  const [account, setAccount] = useState({ adminName: '', username: '', password: '', confirmPassword: '' });
+  const [invitationCode, setInvitationCode] = useState('');
+  const [initialSetup, setInitialSetup] = useState<boolean | null>(null);
+  const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    setLoading(true);
+  useEffect(() => {
+    authApi.onboardingStatus().then((s) => setInitialSetup(s.initialSetupRequired)).catch(() => setInitialSetup(false));
+  }, []);
 
+  const errors: Record<string, string> = { ...validateFacility(facility) };
+  if (!account.adminName.trim()) errors.adminName = tr('Your name is required');
+  if (!/^[A-Za-z0-9._-]{3,100}$/.test(account.username)) errors.username = '3–100 letters, digits, dots, hyphens or underscores';
+  if (account.password.length < 8 || !/[A-Za-z]/.test(account.password) || !/\d/.test(account.password)) errors.password = tr('At least 8 characters with letters and digits');
+  if (account.confirmPassword !== account.password) errors.confirmPassword = tr('Passwords do not match');
+  if (initialSetup === false && !invitationCode.trim()) errors.invitationCode = tr('An invitation code is required');
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setTouched(true);
+    setError(null);
+    if (Object.keys(errors).length) return;
+    setLoading(true);
     try {
-      const response = await authApi.onboard(formData);
-      setSuccess(`Facility "${response.facilityName}" and Admin "${response.username}" created successfully! Please sign in.`);
+      const f = normaliseFacility(facility);
+      const response = await authApi.onboard({
+        facilityName: f.name, facilityType: f.facilityType, address: f.address, holdTimeoutSeconds: f.holdTimeoutSeconds ?? 120,
+        city: f.city, state: f.state, postalCode: f.postalCode, contactPhone: f.contactPhone, contactEmail: f.contactEmail,
+        totalCapacity: f.totalCapacity, floors: f.floors, operatingHours: f.operatingHours, description: f.description,
+        adminName: account.adminName.trim(), username: account.username.trim(), password: account.password,
+        confirmPassword: account.confirmPassword, invitationCode: invitationCode.trim() || undefined,
+      });
+      setResult({ status: response.status, facilityName: response.facilityName, username: response.username, message: response.message });
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -42,220 +60,64 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigateToLogi
     }
   };
 
+  const show = (key: string) => (touched ? errors[key] ?? null : null);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-brand-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-xl">
-        <div className="flex justify-center">
-          <div className="bg-brand-600 text-white p-3.5 rounded-2xl shadow-xl ring-4 ring-brand-500/30">
-            <Building2 className="w-9 h-9" />
-          </div>
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-indigo-950 to-brand-900 px-4 py-10">
+      <div className="fixed right-4 top-4 z-40"><LanguageSwitcher variant="dark" /></div>
+      <div className="mx-auto max-w-3xl">
+        <div className="mb-6 flex flex-col items-center text-center">
+          <span className="rounded-2xl bg-brand-600 p-3.5 text-white shadow-xl ring-4 ring-brand-500/30"><Building2 className="h-8 w-8" /></span>
+          <h1 className="mt-4 text-2xl font-bold tracking-tight text-white sm:text-3xl">{t('onboardTitle')}</h1>
+          <p className="mt-1 text-sm text-slate-300">
+            {initialSetup ? tr('First-time setup: this creates the first facility and its administrator.') : tr('Register your facility with the invitation code you received.')}
+          </p>
         </div>
-        <h2 className="mt-4 text-center text-3xl font-black tracking-tight text-white">
-          {t('onboardTitle')}
-        </h2>
-        <p className="mt-1 text-center text-xs text-slate-300 font-medium">
-          {t('onboardSubtitle')}
-        </p>
-      </div>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-xl px-4 sm:px-0">
-        <div className="bg-white py-8 px-6 shadow-2xl rounded-3xl sm:px-10 border border-slate-100">
-          {error && <Alert type="error" message={error} className="mb-5" onClose={() => setError(null)} />}
-          {success && (
-            <div className="mb-5 space-y-3">
-              <Alert type="success" message={success} />
-              <button
-                type="button"
-                onClick={onNavigateToLogin}
-                className="w-full flex justify-center items-center gap-2 py-2.5 px-4 rounded-xl text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 transition-colors"
-              >
-                Proceed to Sign In
-              </button>
+        {result ? (
+          <Card>
+            <div className="flex flex-col items-center gap-3 py-6 text-center">
+              {result.status === 'PENDING_APPROVAL' ? <Clock3 className="h-10 w-10 text-amber-500" /> : <CheckCircle2 className="h-10 w-10 text-emerald-600" />}
+              <h2 className="text-lg font-semibold text-slate-900">
+                {result.status === 'PENDING_APPROVAL' ? tr('Registration submitted for approval') : tr('Facility registered')}
+              </h2>
+              <p className="max-w-md text-sm text-slate-600">
+                {result.message ?? (result.status === 'PENDING_APPROVAL'
+                  ? tr('The platform administrator will review it. You can sign in once it is approved.')
+                  : tr('You can sign in now.'))}
+              </p>
+              <p className="text-sm text-slate-500">{trNode('{0} · username', { 0: result.facilityName })}{' '}<span className="font-mono">{result.username}</span></p>
+              <Button className="mt-2" onClick={onNavigateToLogin}>{tr('Go to sign in')}</Button>
             </div>
-          )}
-
-          {!success && (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Facility Section */}
-              <div className="border-b border-slate-200 pb-3 mb-3">
-                <h4 className="text-xs font-black uppercase tracking-wider text-brand-700 mb-3">
-                  1. Parking Facility Details
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('facilityName')}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={150}
-                      value={formData.facilityName}
-                      onChange={(e) => setFormData({ ...formData, facilityName: e.target.value })}
-                      placeholder="e.g. Phoenix Mall Parking"
-                      className="block w-full px-3 py-2 border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('facilityType')}
-                    </label>
-                    <select
-                      value={formData.facilityType}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          facilityType: e.target.value as 'MALL' | 'PRIVATE' | 'COMMERCIAL' | 'OTHER',
-                        })
-                      }
-                      className="block w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 bg-white"
-                    >
-                      <option value="MALL">Mall</option>
-                      <option value="PRIVATE">Private Pay & Park</option>
-                      <option value="COMMERCIAL">Commercial / Office</option>
-                      <option value="OTHER">Other Facility</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('holdTimeout')}
-                    </label>
-                    <div className="relative rounded-xl shadow-xs">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <Clock className="w-4 h-4" />
-                      </div>
-                      <input
-                        type="number"
-                        min="30"
-                        max="600"
-                        required
-                        value={formData.holdTimeoutSeconds}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            holdTimeoutSeconds: parseInt(e.target.value) || 120,
-                          })
-                        }
-                        className="block w-full pl-10 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('facilityAddress')}
-                    </label>
-                    <div className="relative rounded-xl shadow-xs">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <MapPin className="w-4 h-4" />
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        minLength={3}
-                        maxLength={255}
-                        value={formData.address}
-                        onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                        placeholder="e.g. Pune Station Road, Pune 411001"
-                        className="block w-full pl-10 pr-3 py-2 border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                      />
-                    </div>
-                  </div>
-                </div>
+          </Card>
+        ) : (
+          <form onSubmit={submit} noValidate className="space-y-6">
+            {error && <Banner tone="danger" onClose={() => setError(null)}>{error}</Banner>}
+            {initialSetup === false && (
+              <Card title={tr('Invitation')}>
+                <Field label={tr('Invitation code')} required error={show('invitationCode')} hint={tr('Codes are issued by the ParkAssist platform administrator.')}>
+                  {(id) => <Input id={id} maxLength={40} autoComplete="off" className="font-mono" value={invitationCode} onChange={(e) => setInvitationCode(e.target.value)} />}
+                </Field>
+              </Card>
+            )}
+            <Card title={tr('Facility')}>
+              <FacilityDetailsForm value={facility} onChange={setFacility} errors={errors} showErrors={touched} />
+            </Card>
+            <Card title={tr('Administrator account')}>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={tr('Full name')} required error={show('adminName')}>{(id) => <Input id={id} maxLength={150} autoComplete="name" value={account.adminName} onChange={(e) => setAccount({ ...account, adminName: e.target.value })} />}</Field>
+                <Field label={tr('Username')} required error={show('username')}>{(id) => <Input id={id} maxLength={100} autoComplete="username" value={account.username} onChange={(e) => setAccount({ ...account, username: e.target.value })} />}</Field>
+                <Field label={tr('Password')} required error={show('password')} hint={tr('8+ characters with letters and digits.')}>{(id) => <Input id={id} type="password" autoComplete="new-password" value={account.password} onChange={(e) => setAccount({ ...account, password: e.target.value })} />}</Field>
+                <Field label={tr('Confirm password')} required error={show('confirmPassword')}>{(id) => <Input id={id} type="password" autoComplete="new-password" value={account.confirmPassword} onChange={(e) => setAccount({ ...account, confirmPassword: e.target.value })} />}</Field>
               </div>
-
-              {/* Admin Section */}
-              <div>
-                <h4 className="text-xs font-black uppercase tracking-wider text-brand-700 mb-3">
-                  2. Administrator Account
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('adminFullName')}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={150}
-                      value={formData.adminName}
-                      onChange={(e) => setFormData({ ...formData, adminName: e.target.value })}
-                      placeholder="e.g. Rahul Sharma"
-                      className="block w-full px-3 py-2 border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('adminUsernameLabel')}
-                    </label>
-                    <div className="relative rounded-xl shadow-xs">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <User className="w-4 h-4" />
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        minLength={3}
-                        maxLength={100}
-                        pattern="[A-Za-z0-9._-]+"
-                        title="Use 3-100 letters, numbers, dots, hyphens, or underscores."
-                        value={formData.username}
-                        onChange={(e) => setFormData({ ...formData, username: e.target.value })}
-                        placeholder="admin_phoenix"
-                        className="block w-full pl-10 pr-3 py-2 border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      {t('adminPasswordLabel')}
-                    </label>
-                    <div className="relative rounded-xl shadow-xs">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <Lock className="w-4 h-4" />
-                      </div>
-                      <input
-                        type="password"
-                        required
-                        minLength={8}
-                        maxLength={100}
-                        pattern="(?=.*[A-Za-z])(?=.*[0-9]).{8,100}"
-                        title="Use 8-100 characters with at least one letter and one number."
-                        value={formData.password}
-                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                        placeholder="Min 8 characters"
-                        className="block w-full pl-10 pr-3 py-2 border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full flex justify-center items-center gap-2 py-3 px-4 border border-transparent rounded-xl shadow-md text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500 transition-all cursor-pointer disabled:opacity-50 mt-4"
-              >
-                {loading ? t('loading') : t('completeOnboarding')}
-              </button>
-            </form>
-          )}
-
-          <div className="mt-6 text-center">
-            <button
-              type="button"
-              onClick={onNavigateToLogin}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{t('alreadyRegistered')}</span>
-            </button>
-          </div>
-        </div>
+            </Card>
+            {touched && Object.keys(errors).length > 0 && <Banner tone="warning">{tr('Please correct the highlighted fields.')}</Banner>}
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+              <Button variant="secondary" icon={<ArrowLeft className="h-4 w-4" />} onClick={onNavigateToLogin}>{tr('Back to sign in')}</Button>
+              <Button type="submit" loading={loading}>{initialSetup ? tr('Create facility') : tr('Submit registration')}</Button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );
