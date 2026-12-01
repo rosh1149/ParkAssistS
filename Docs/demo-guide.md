@@ -4,6 +4,16 @@ This guide fills **ParkAssist Demo Facility** with realistic shopping-mall data 
 
 ## 1. Load the demo data (once, on your computer)
 
+**Option A: SQL script (no code changes needed).** Run `database/mall-demo-data.sql` with psql:
+
+```bat
+psql -U postgres -d parkassist -f database\mall-demo-data.sql
+```
+
+It adds the same data, except that bank transfer is not switched on, because the app encrypts the account number. Enable it once in Admin → Payments.
+
+**Option B: backend profile**, described below.
+
 Back up the database first. This is optional but recommended:
 
 ```bat
