@@ -34,6 +34,12 @@ public class AdminRecoveryService {
     private final AuditService auditService;
     private final AdminBootstrapOperationLock bootstrapOperationLock;
     private final String configuredRecoveryToken;
+    private com.parkassist.facility.service.FacilityProvisioningService provisioningService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProvisioningService(com.parkassist.facility.service.FacilityProvisioningService provisioningService) {
+        this.provisioningService = provisioningService;
+    }
 
     public AdminRecoveryService(
             AdminBootstrapStateRepository bootstrapStateRepository,

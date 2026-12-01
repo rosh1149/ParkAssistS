@@ -29,4 +29,12 @@ public interface ParkingAssignmentRepository extends JpaRepository<ParkingAssign
     List<UUID> findExpiredAssignmentIds(@Param("status") AssignmentStatus status, @Param("now") Instant now);
 
     Optional<ParkingAssignment> findFirstBySlotIdAndStatus(UUID slotId, AssignmentStatus status);
+
+    @Query("""
+            select assignment from ParkingAssignment assignment join assignment.vehicle vehicle
+            where assignment.facility.id = :facilityId and assignment.status = :status and assignment.expiresAt > :now
+              and upper(function('regexp_replace', vehicle.licensePlate, '[^A-Za-z0-9]', '', 'g')) = :plateKey
+            """)
+    List<ParkingAssignment> findLiveHoldsByPlateKey(@Param("facilityId") UUID facilityId, @Param("plateKey") String plateKey,
+                                                    @Param("status") AssignmentStatus status, @Param("now") Instant now);
 }

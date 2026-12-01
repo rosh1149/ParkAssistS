@@ -308,6 +308,10 @@ class OptimalAllocationIntegrationTests {
                         """.formatted(areaId)))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         String slot13Id = JsonPath.read(slot13Res, "$.id");
+        mockMvc.perform(post("/pricing-rules").header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"areaId\":null,\"vehicleCategory\":\"FOUR_WHEELER\",\"supportsEv\":false,\"pricingModel\":\"FLAT\",\"baseRate\":40.00,\"hourlyRate\":null,\"paymentTiming\":\"PAY_AT_EXIT\",\"slabs\":[]}"))
+                .andExpect(status().isCreated());
 
         // Create vehicle for Staff A
         var vehARes = mockMvc.perform(post("/vehicles").header("Authorization", "Bearer " + staffAToken)
@@ -417,6 +421,10 @@ class OptimalAllocationIntegrationTests {
                         """.formatted(areaId)))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         String slotId = JsonPath.read(slotRes, "$.id");
+        mockMvc.perform(post("/pricing-rules").header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"areaId\":null,\"vehicleCategory\":\"FOUR_WHEELER\",\"supportsEv\":false,\"pricingModel\":\"FLAT\",\"baseRate\":40.00,\"hourlyRate\":null,\"paymentTiming\":\"PAY_AT_EXIT\",\"slabs\":[]}"))
+                .andExpect(status().isCreated());
 
         // Create Vehicle
         var vehRes = mockMvc.perform(post("/vehicles").header("Authorization", "Bearer " + staffToken)

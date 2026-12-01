@@ -20,7 +20,10 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "parking_sessions")
+@Table(name = "parking_sessions", indexes = {
+        @jakarta.persistence.Index(name = "idx_session_facility_entry", columnList = "facility_id, entry_time"),
+        @jakarta.persistence.Index(name = "idx_session_facility_status", columnList = "facility_id, status")
+})
 public class ParkingSession {
 
     @Id
@@ -73,6 +76,17 @@ public class ParkingSession {
     @Column(name = "upfront_paid_amount", precision = 12, scale = 2)
     private java.math.BigDecimal upfrontPaidAmount;
 
+    /** Final server-calculated charge, frozen when the session is closed. */
+    @Column(name = "final_charge", precision = 12, scale = 2)
+    private java.math.BigDecimal finalCharge;
+
+    /** Unpaid balance an administrator waived when authorising an exit override. */
+    @Column(name = "waived_amount", precision = 12, scale = 2)
+    private java.math.BigDecimal waivedAmount;
+
+    @Column(name = "exit_override_reason", length = 500)
+    private String exitOverrideReason;
+
     protected ParkingSession() {
     }
 
@@ -104,6 +118,16 @@ public class ParkingSession {
     public void setEstimatedDurationMinutes(Integer estimatedDurationMinutes) { this.estimatedDurationMinutes = estimatedDurationMinutes; }
     public java.math.BigDecimal getUpfrontPaidAmount() { return upfrontPaidAmount; }
     public void setUpfrontPaidAmount(java.math.BigDecimal upfrontPaidAmount) { this.upfrontPaidAmount = upfrontPaidAmount; }
+
+    public java.math.BigDecimal getFinalCharge() { return finalCharge; }
+    public void setFinalCharge(java.math.BigDecimal finalCharge) { this.finalCharge = finalCharge; }
+    public java.math.BigDecimal getWaivedAmount() { return waivedAmount; }
+    public String getExitOverrideReason() { return exitOverrideReason; }
+
+    public void recordOverride(java.math.BigDecimal waivedAmount, String reason) {
+        this.waivedAmount = waivedAmount;
+        this.exitOverrideReason = reason;
+    }
 
     public void complete(User exitStaff, Instant exitTime) {
         if (status != ParkingSessionStatus.ACTIVE) {

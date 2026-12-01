@@ -15,4 +15,8 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, UUID> {
     List<AuditLog> findAllByFacilityIdAndActionTypeOrderByCreatedAtDesc(UUID facilityId, AuditActionType actionType);
 
     List<AuditLog> findAllByFacilityIdAndCreatedAtGreaterThanEqualOrderByCreatedAtDesc(UUID facilityId, Instant from);
+
+    List<AuditLog> findTop30ByFacilityIdOrderByCreatedAtDesc(UUID facilityId);
+
+    List<AuditLog> findTop30ByActorUserIdOrderByCreatedAtDesc(UUID actorUserId);
 }

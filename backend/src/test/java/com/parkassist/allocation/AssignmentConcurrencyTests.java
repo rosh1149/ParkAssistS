@@ -125,10 +125,6 @@ class AssignmentConcurrencyTests {
     void payAtExitCompletesSessionAndReleasesSlot() {
         createFixture();
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            var facility = facilityRepository.findById(facilityId).orElseThrow();
-            pricingRuleId = pricingRuleRepository.saveAndFlush(new PricingRule(facility, null,
-                    VehicleCategory.FOUR_WHEELER, false, PricingModel.FLAT, new BigDecimal("50.00"),
-                    null, PaymentTiming.PAY_AT_EXIT)).getId();
             AssignmentResponse assignment = assignmentService.assign(facilityId, userId,
                     new AssignParkingRequest(vehicleId, areaId, slotId, areaId, slotId,
                             com.parkassist.parking.entity.RequirementPreference.ANY, null));
@@ -172,6 +168,10 @@ class AssignmentConcurrencyTests {
             slot.setSupportedCategories(java.util.Set.of(VehicleCategory.FOUR_WHEELER));
             slotId = slotRepository.saveAndFlush(slot).getId();
             vehicleId = vehicleRepository.saveAndFlush(new Vehicle(facility, VehicleCategory.FOUR_WHEELER, false, null)).getId();
+            // Tickets are only issued where a pricing rule applies, so every fixture needs one.
+            pricingRuleId = pricingRuleRepository.saveAndFlush(new PricingRule(facility, null,
+                    VehicleCategory.FOUR_WHEELER, false, PricingModel.FLAT, new BigDecimal("50.00"),
+                    null, PaymentTiming.PAY_AT_EXIT)).getId();
         });
     }
 

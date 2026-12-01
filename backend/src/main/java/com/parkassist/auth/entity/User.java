@@ -35,12 +35,12 @@ public class User {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(
-            name = "facility_id",
-            nullable = false,
-            updatable = false
-    )
+    /**
+     * Home facility. Required for facility roles; always null for SUPER_ADMIN (enforced by a database check).
+     * Facility administrators may additionally be assigned to other facilities via facility_admin_assignments.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "facility_id")
     private Facility facility;
 
     @Column(name = "username", nullable = false, length = 100)
@@ -159,6 +159,28 @@ public class User {
 
     public void setRole(UserRole role) {
         this.role = role;
+    }
+
+    /** Changes the default facility of a facility administrator (must be one of their assignments). */
+    public void setHomeFacility(Facility facility) {
+        if (role == UserRole.SUPER_ADMIN) throw new IllegalStateException("Platform administrators have no home facility");
+        this.facility = facility;
+    }
+
+    public boolean isSuperAdmin() {
+        return role == UserRole.SUPER_ADMIN;
+    }
+
+    /** Creates a platform administrator, who belongs to no facility. */
+    public static User platformAdministrator(String username, String passwordHash, String name) {
+        User user = new User();
+        user.username = username;
+        user.passwordHash = passwordHash;
+        user.role = UserRole.SUPER_ADMIN;
+        user.name = name;
+        user.active = true;
+        user.mfaEnabled = false;
+        return user;
     }
 
     public boolean isMfaEnabled() {

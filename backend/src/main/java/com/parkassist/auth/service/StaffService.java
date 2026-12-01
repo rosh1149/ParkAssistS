@@ -33,7 +33,9 @@ public class StaffService {
 
     @Transactional
     public StaffResponse create(UUID facilityId, CreateStaffRequest request) {
-        if (request.role() == UserRole.ADMIN) throw new ConflictException("Staff account role must be STAFF_ENTRY or STAFF_EXIT");
+        if (request.role() != UserRole.STAFF_ENTRY && request.role() != UserRole.STAFF_EXIT) {
+            throw new ConflictException("Staff account role must be STAFF_ENTRY or STAFF_EXIT");
+        }
         if (userRepository.existsByUsername(request.username())) throw new DuplicateUsernameException("Username is already registered");
         var facility = facilityRepository.findById(facilityId)
                 .orElseThrow(() -> new ResourceNotFoundException("Facility not found"));
@@ -50,7 +52,7 @@ public class StaffService {
     @Transactional(readOnly = true)
     public List<StaffResponse> list(UUID facilityId) {
         return userRepository.findAllByFacilityId(facilityId).stream()
-                .filter(user -> user.getRole() != UserRole.ADMIN)
+                .filter(user -> user.getRole() == UserRole.STAFF_ENTRY || user.getRole() == UserRole.STAFF_EXIT)
                 .map(this::response).toList();
     }
 
@@ -58,7 +60,7 @@ public class StaffService {
     public StaffResponse update(UUID facilityId, UUID userId, UpdateStaffRequest request) {
         User user = userRepository.findByIdAndFacilityId(userId, facilityId)
                 .orElseThrow(() -> new ResourceNotFoundException("Staff user not found"));
-        if (user.getRole() == UserRole.ADMIN) throw new ResourceNotFoundException("Staff user not found");
+        if (user.getRole() != UserRole.STAFF_ENTRY && user.getRole() != UserRole.STAFF_EXIT) throw new ResourceNotFoundException("Staff user not found");
         user.setName(request.name());
         user.setShiftZone(request.shiftZone());
         user.setActive(request.active());

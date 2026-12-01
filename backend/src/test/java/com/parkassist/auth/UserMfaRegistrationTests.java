@@ -65,11 +65,16 @@ class UserMfaRegistrationTests {
 
         OnboardingService service = new OnboardingService(
                 facilityRepository,
-                userRepository,
                 passwordEncoder,
                 invitationService,
                 bootstrapStateRepository,
-                new AdminBootstrapOperationLock());
+                new AdminBootstrapOperationLock(),
+                new com.parkassist.facility.service.FacilityProvisioningService(facilityRepository, userRepository,
+                        org.mockito.Mockito.mock(com.parkassist.platform.repository.FacilityAdminAssignmentRepository.class),
+                        org.mockito.Mockito.mock(com.parkassist.platform.repository.FacilityRegistrationRequestRepository.class)),
+                org.mockito.Mockito.mock(com.parkassist.platform.repository.FacilityRegistrationRequestRepository.class),
+                org.mockito.Mockito.mock(com.parkassist.platform.repository.PlatformSettingsRepository.class),
+                org.mockito.Mockito.mock(com.parkassist.platform.service.PlatformAuditService.class));
         RegisterFacilityAdminRequest request = new RegisterFacilityAdminRequest(
                 "Test Facility", FacilityType.PRIVATE, "123 Main Street", 120,
                 "Test Owner", "test-admin", "TestPassword123", "TestPassword123", null);

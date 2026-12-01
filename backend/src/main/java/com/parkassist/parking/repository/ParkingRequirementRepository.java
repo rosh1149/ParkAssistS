@@ -9,4 +9,6 @@ import java.util.UUID;
 public interface ParkingRequirementRepository extends JpaRepository<ParkingRequirement, UUID> {
 
     Optional<ParkingRequirement> findByIdAndVehicleId(UUID id, UUID vehicleId);
+
+    boolean existsByRequestedFeatureId(UUID featureId);
 }

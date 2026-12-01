@@ -8,6 +8,11 @@ public record UpdateParkingSlotStatusRequest(
         @NotNull ParkingSlotStatus status,
         @Size(max = 255) String reason
 ) {
+    /** JSON binding always uses this canonical constructor. */
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public UpdateParkingSlotStatusRequest {
+    }
+
     public UpdateParkingSlotStatusRequest(ParkingSlotStatus status) {
         this(status, null);
     }

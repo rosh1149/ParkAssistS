@@ -173,8 +173,10 @@ public class AllocationService {
     private BigDecimal getPrice(UUID facilityId, UUID areaId, AllocationRequest request, PaymentTiming paymentTiming) {
         if (request.preference() != RequirementPreference.LOWEST_PRICE && paymentTiming != PaymentTiming.PAY_AT_ENTRY) return null;
         try {
+            // Without an expected duration, quote the minimum chargeable period: the same amount charged up front
+            // for pay-at-entry rules, and the starting price for pay-at-exit rules.
             int durationMins = request.expectedDurationMinutes() != null && request.expectedDurationMinutes() > 0
-                    ? request.expectedDurationMinutes() : 60;
+                    ? request.expectedDurationMinutes() : 0;
             return pricingService.calculate(facilityId, areaId, request.vehicleCategory(), request.electric(), Duration.ofMinutes(durationMins));
         } catch (Exception exception) {
             return null;

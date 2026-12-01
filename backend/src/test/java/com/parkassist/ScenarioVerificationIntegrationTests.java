@@ -25,6 +25,12 @@ class ScenarioVerificationIntegrationTests {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private com.parkassist.auth.repository.UserRepository userRepository;
+
+    @Autowired
+    private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
     @Test
     void testScenario3_CapacityParkingOverflowAndRelease() throws Exception {
         // Setup facility & admin
@@ -137,6 +143,10 @@ class ScenarioVerificationIntegrationTests {
                 .content("{\"areaId\":\"%s\",\"slotNumber\":\"A02\",\"supportsEv\":false,\"supportedCategories\":[\"FOUR_WHEELER\"]} ".formatted(areaId)))
                 .andExpect(status().isCreated()).andReturn();
         String slot2Id = JsonPath.read(slot2Res.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(post("/pricing-rules").header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"areaId\":null,\"vehicleCategory\":\"FOUR_WHEELER\",\"supportsEv\":false,\"pricingModel\":\"FLAT\",\"baseRate\":40.00,\"hourlyRate\":null,\"paymentTiming\":\"PAY_AT_EXIT\",\"slabs\":[]}"))
+                .andExpect(status().isCreated());
 
         String entryUser = "entry-over-" + UUID.randomUUID();
         mockMvc.perform(post("/staff").header("Authorization", "Bearer " + adminToken)
@@ -218,11 +228,21 @@ class ScenarioVerificationIntegrationTests {
                 .andExpect(status().isCreated());
         String tokenA = login(adminA, pass);
 
-        // Facility B (requires invitation since Facility A exists)
-        var inviteRes = mockMvc.perform(post("/auth/invitations")
+        // Facility B (requires an invitation since Facility A exists). Facility admins cannot issue invitations.
+        mockMvc.perform(post("/platform/invitations")
                 .header("Authorization", "Bearer " + tokenA)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        var superAdmin = TestSuperAdmins.create(userRepository, passwordEncoder);
+        var saLogin = mockMvc.perform(post("/auth/super-admin/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(superAdmin.getUsername(), TestSuperAdmins.PASSWORD)))
+                .andExpect(status().isOk()).andReturn();
+        String superToken = JsonPath.read(saLogin.getResponse().getContentAsString(), "$.token");
+        var inviteRes = mockMvc.perform(post("/platform/invitations")
+                .header("Authorization", "Bearer " + superToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"role\":\"ADMIN\",\"maxUses\":1,\"requiresApproval\":false}"))
                 .andExpect(status().isCreated()).andReturn();
         String inviteCode = JsonPath.read(inviteRes.getResponse().getContentAsString(), "$.code");
 

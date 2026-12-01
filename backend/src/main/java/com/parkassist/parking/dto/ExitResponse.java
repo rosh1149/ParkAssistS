@@ -12,9 +12,12 @@ public record ExitResponse(
         Instant exitTime,
         BigDecimal amountPaid,
         BigDecimal refundAmount,
-        BigDecimal totalActualCharge
+        BigDecimal totalActualCharge,
+        String ticketNumber,
+        String licensePlate,
+        Instant entryTime,
+        long durationMinutes,
+        BigDecimal waivedAmount,
+        boolean overridden
 ) {
-    public ExitResponse(UUID sessionId, ParkingSessionStatus status, Instant exitTime, BigDecimal amountPaid) {
-        this(sessionId, status, exitTime, amountPaid, BigDecimal.ZERO, amountPaid);
-    }
 }

@@ -47,4 +47,5 @@ The final `clean test` run passed 17 tests with zero failures/errors against Pos
 - Pricing-scope duplicate validation is application-enforced; a PostgreSQL uniqueness constraint that treats nullable facility-wide `parking_area_id` values as equal needs a versioned migration/backfill before it can be safely enforced on an existing populated database.
 - There is no token revocation/logout endpoint; access tokens expire after 15 minutes and the backend is stateless.
 - Schema evolution relies on the existing non-destructive Hibernate `update` behavior; no versioned migration system has been introduced.
-- External payment processing is not implemented; payment records capture MVP payment method and amount only.
+- External payment processing is not implemented. Counter payments are operator-confirmed, and bank transfers stay pending until verified (see [enhancements-2026-12.md](enhancements-2026-12.md)).
+- Reporting datasets now have a paged session report (`/reports/sessions`) and an aggregated analytics endpoint (`/reports/analytics`).

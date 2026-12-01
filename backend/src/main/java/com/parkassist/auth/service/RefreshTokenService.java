@@ -4,15 +4,12 @@ import com.parkassist.auth.dto.AuthenticatedUserResponse;
 import com.parkassist.auth.dto.LoginResponse;
 import com.parkassist.auth.entity.RefreshToken;
 import com.parkassist.auth.entity.User;
+import com.parkassist.auth.entity.UserRole;
 import com.parkassist.auth.repository.RefreshTokenRepository;
-import com.parkassist.auth.repository.UserRepository;
 import com.parkassist.common.exception.InvalidTokenException;
+import com.parkassist.common.exception.ParkAssistException;
+import com.parkassist.facility.entity.Facility;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,91 +20,71 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.UUID;
 
+/**
+ * Rotating refresh tokens. Each token remembers the facility its session works in, and every refresh re-checks
+ * that the user may still work there. Platform administrator sessions use a shorter refresh lifetime.
+ */
 @Service
 public class RefreshTokenService {
-
     private final RefreshTokenRepository refreshTokenRepository;
-    private final UserRepository userRepository;
-    private final JwtEncoder jwtEncoder;
-    private final Duration tokenLifetime;
+    private final AccessTokenFactory accessTokenFactory;
+    private final FacilityAccessService facilityAccessService;
     private final Duration refreshLifetime;
+    private final Duration platformRefreshLifetime;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public RefreshTokenService(
             RefreshTokenRepository refreshTokenRepository,
-            UserRepository userRepository,
-            JwtEncoder jwtEncoder,
-            @Value("${app.jwt.expiration:PT15M}") Duration tokenLifetime,
-            @Value("${app.jwt.refresh-expiration:P7D}") Duration refreshLifetime
+            AccessTokenFactory accessTokenFactory,
+            FacilityAccessService facilityAccessService,
+            @Value("${app.jwt.refresh-expiration:P7D}") Duration refreshLifetime,
+            @Value("${app.jwt.super-admin-refresh-expiration:PT12H}") Duration platformRefreshLifetime
     ) {
         this.refreshTokenRepository = refreshTokenRepository;
-        this.userRepository = userRepository;
-        this.jwtEncoder = jwtEncoder;
-        this.tokenLifetime = tokenLifetime;
+        this.accessTokenFactory = accessTokenFactory;
+        this.facilityAccessService = facilityAccessService;
         this.refreshLifetime = refreshLifetime;
+        this.platformRefreshLifetime = platformRefreshLifetime;
     }
 
     @Transactional
-    public String createRefreshToken(User user) {
+    public String createRefreshToken(User user, Facility facility) {
         byte[] randomBytes = new byte[48];
         secureRandom.nextBytes(randomBytes);
         String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
-        String tokenHash = hashToken(rawToken);
-
-        RefreshToken entity = new RefreshToken(
-                user,
-                user.getFacility(),
-                tokenHash,
-                Instant.now().plus(refreshLifetime)
-        );
-        refreshTokenRepository.saveAndFlush(entity);
+        Duration lifetime = user.getRole() == UserRole.SUPER_ADMIN ? platformRefreshLifetime : refreshLifetime;
+        refreshTokenRepository.saveAndFlush(new RefreshToken(user, facility, hashToken(rawToken), Instant.now().plus(lifetime)));
         return rawToken;
     }
 
+    /** Issues an access token and a refresh token for a session working in {@code facility} (null for platform admins). */
     @Transactional
+    public LoginResponse issue(User user, Facility facility) {
+        String access = accessTokenFactory.create(user, facility);
+        String refresh = createRefreshToken(user, facility);
+        return new LoginResponse(access, refresh, identity(user, facility));
+    }
+
+    @Transactional(noRollbackFor = ParkAssistException.class)
     public LoginResponse refresh(String rawRefreshToken) {
-        String tokenHash = hashToken(rawRefreshToken);
-        RefreshToken entity = refreshTokenRepository.findByTokenHashAndRevokedFalse(tokenHash)
+        RefreshToken entity = refreshTokenRepository.findByTokenHashAndRevokedFalse(hashToken(rawRefreshToken))
                 .orElseThrow(() -> new InvalidTokenException("Invalid or revoked refresh token"));
-
-        if (entity.isExpired()) {
-            entity.revoke();
-            throw new InvalidTokenException("Refresh token has expired");
-        }
-
-        User user = entity.getUser();
-        if (!user.isActive()) {
-            entity.revoke();
-            throw new InvalidTokenException("User account is inactive");
-        }
-
-        // Rotate refresh token
         entity.revoke();
-        String newRefreshToken = createRefreshToken(user);
-
-        // Generate new access token
-        Instant now = Instant.now();
-        String jti = UUID.randomUUID().toString();
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .id(jti)
-                .issuer("parkassist")
-                .issuedAt(now)
-                .expiresAt(now.plus(tokenLifetime))
-                .subject(user.getUsername())
-                .claim("userId", user.getId().toString())
-                .claim("facilityId", user.getFacility().getId().toString())
-                .claim("role", user.getRole().name())
-                .build();
-        String newAccessToken = jwtEncoder.encode(JwtEncoderParameters.from(
-                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-
-        return new LoginResponse(
-                newAccessToken,
-                newRefreshToken,
-                new AuthenticatedUserResponse(user.getId(), user.getRole(), user.getFacility().getId())
-        );
+        if (entity.isExpired()) throw new InvalidTokenException("Refresh token has expired");
+        User user = entity.getUser();
+        if (!user.isActive()) throw new InvalidTokenException("User account is inactive");
+        Facility facility = entity.getFacility();
+        if (user.getRole() != UserRole.SUPER_ADMIN) {
+            if (facility == null || !facilityAccessService.canAccess(user, facility.getId()) || !facility.isOperational()) {
+                throw new InvalidTokenException("Access to this facility is no longer available. Please sign in again.");
+            }
+        } else if (facility != null) {
+            throw new InvalidTokenException("Invalid or revoked refresh token");
+        }
+        return issue(user, facility);
     }
 
     @Transactional
@@ -115,19 +92,16 @@ public class RefreshTokenService {
         refreshTokenRepository.revokeAllByUserId(userId);
     }
 
+    public static AuthenticatedUserResponse identity(User user, Facility facility) {
+        return new AuthenticatedUserResponse(user.getId(), user.getRole(), facility == null ? null : facility.getId(),
+                user.getUsername(), user.getName(), facility == null ? null : facility.getName());
+    }
+
     private String hashToken(String rawToken) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(rawToken.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hexString = new StringBuilder();
-            for (byte b : hash) {
-                String hex = Integer.toHexString(0xff & b);
-                if (hex.length() == 1) hexString.append('0');
-                hexString.append(hex);
-            }
-            return hexString.toString();
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rawToken.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("SHA-256 algorithm missing", e);
+            throw new IllegalStateException("SHA-256 algorithm missing", e);
         }
     }
 }

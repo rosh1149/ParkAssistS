@@ -83,12 +83,14 @@ public class ReportService {
         }
         Instant start = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant end = start.plusSeconds(86_400);
-        List<ParkingSession> sessions = sessionRepository.findAllByFacilityId(facilityId);
+        List<ParkingSession> sessions = sessionRepository.findOverlapping(facilityId, start, end);
         long entries = sessions.stream().filter(session -> inRange(session.getEntryTime(), start, end)).count();
         long exits = sessions.stream().filter(session -> session.getExitTime() != null && inRange(session.getExitTime(), start, end)).count();
-        BigDecimal revenue = paymentRepository.findAllBySessionFacilityId(facilityId).stream()
-                .filter(payment -> payment.getPaymentStatus() == PaymentStatus.COMPLETED && inRange(payment.getPaymentTime(), start, end))
-                .map(payment -> payment.getAmount()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal revenue = BigDecimal.ZERO;
+        for (var payment : paymentRepository.findAllByFacilityIdAndPaymentTimeBetween(facilityId, start, end)) {
+            if (payment.getPaymentStatus() == PaymentStatus.COMPLETED) revenue = revenue.add(payment.getAmount());
+            else if (payment.getPaymentStatus() == PaymentStatus.REFUNDED) revenue = revenue.subtract(payment.getAmount());
+        }
         double utilization = capacity > 0
                 ? Math.round(((double) occupied / capacity) * 1000.0) / 10.0
                 : 0.0;
