@@ -1,5 +1,6 @@
 import { PasswordInput } from '../../components/ui';
 import { LanguageSwitcher } from '../../components/common/LanguageSwitcher';
+import { AuthBackground } from '../../components/common/AuthBackground';
 import React, { useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../../context/AuthContext';
@@ -64,9 +65,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
 
   return (
     <div className="relative isolate min-h-screen overflow-hidden bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-      {/* Background photo with a tint so the title and the sign-in card stay readable. */}
-      <div aria-hidden className="absolute inset-0 -z-20 bg-cover bg-center" style={{ backgroundImage: "url('/login-background.webp')" }} />
-      <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-br from-slate-950/80 via-indigo-950/55 to-brand-900/35" />
+      <AuthBackground />
       <div className="fixed right-4 top-4 z-40"><LanguageSwitcher variant="dark" /></div>
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <div className="flex justify-center">
@@ -103,7 +102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
                 {t('username')}
               </label>
               <div className="relative rounded-xl shadow-xs">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                <div className="absolute inset-y-0 left-0 z-10 pl-3 flex items-center pointer-events-none text-slate-400">
                   <User className="w-4 h-4" />
                 </div>
                 <input
@@ -122,7 +121,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToOnboarding }) 
                 {t('password')}
               </label>
               <div className="relative rounded-xl shadow-xs">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                <div className="absolute inset-y-0 left-0 z-10 pl-3 flex items-center pointer-events-none text-slate-400">
                   <Lock className="w-4 h-4" />
                 </div>
                 <PasswordInput
