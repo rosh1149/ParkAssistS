@@ -1,0 +1,38 @@
+# Render Blueprint: the ParkAssist backend (Docker) and its PostgreSQL database.
+# In Render: New > Blueprint > pick this repository. Then fill the variables marked "sync: false".
+services:
+  - type: web
+    name: parkassist-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /v3/api-docs
+    envVars:
+      - key: PARKASSIST_DB_HOST
+        fromDatabase: { name: parkassist-db, property: host }
+      - key: PARKASSIST_DB_PORT
+        fromDatabase: { name: parkassist-db, property: port }
+      - key: PARKASSIST_DB_NAME
+        fromDatabase: { name: parkassist-db, property: database }
+      - key: PARKASSIST_DB_USERNAME
+        fromDatabase: { name: parkassist-db, property: user }
+      - key: PARKASSIST_DB_PASSWORD
+        fromDatabase: { name: parkassist-db, property: password }
+      - key: PARKASSIST_JWT_SECRET
+        generateValue: false
+        sync: false          # paste a base64 value of at least 32 random bytes
+      - key: PARKASSIST_CORS_ORIGINS
+        sync: false          # your Vercel address, e.g. https://parkassist.vercel.app
+      - key: PARKASSIST_SUPER_ADMIN_USERNAME
+        sync: false          # used once to create the Super Admin; remove the password afterwards
+      - key: PARKASSIST_SUPER_ADMIN_PASSWORD
+        sync: false
+      - key: PARKASSIST_SUPER_ADMIN_NAME
+        value: Platform Owner
+
+databases:
+  - name: parkassist-db
+    plan: free
+    databaseName: parkassist
+    user: parkassist
